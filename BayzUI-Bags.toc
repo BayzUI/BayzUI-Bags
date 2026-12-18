@@ -1,0 +1,64 @@
+## Interface: 16001
+## Title: BayzUI - Bags
+## Title-enUS: BayzUI - Bags
+## Title-koKR: BayzUI - Bags
+## Title-deDE: BayzUI - Bags
+## Title-frFR: BayzUI - Bags
+## Title-esES: BayzUI - Bags
+## Title-esMX: BayzUI - Bags
+## Title-ruRU: BayzUI - Bags
+## Title-zhCN: BayzUI - Bags
+## Title-zhTW: BayzUI - Bags
+## Notes: Categorized bags, alt bags and banks, profession use labels and auction prices (/bzbags, /bzb)
+## Notes-enUS: Categorized bags, alt bags and banks, profession use labels and auction prices (/bzbags, /bzb)
+## Notes-koKR: 통합 가방, 부캐 가방·은행 보기, 전문 기술 용도, 경매장 시세 (/bzbags, /bzb)
+## Notes-deDE: Taschen nach Kategorien, Taschen und Banken der Twinks, Berufsverwendung und Auktionspreise (/bzbags, /bzb)
+## Notes-frFR: Sacs par catégories, sacs et banques des rerolls, usage par métier et prix de l'hôtel des ventes (/bzbags, /bzb)
+## Notes-esES: Bolsas por categorías, bolsas y bancos de alters, uso por profesión y precios de subasta (/bzbags, /bzb)
+## Notes-esMX: Bolsas por categorías, bolsas y bancos de alters, uso por profesión y precios de subasta (/bzbags, /bzb)
+## Notes-ruRU: Сумки по категориям, сумки и банки других персонажей, назначение для профессий и цены аукциона (/bzbags, /bzb)
+## Notes-zhCN: 分类背包、小号背包与银行、专业用途与拍卖行价格 (/bzbags, /bzb)
+## Notes-zhTW: 分類背包、分身背包與銀行、專業用途與拍賣場價格 (/bzbags, /bzb)
+## Author: BayzUI
+## Version: 1.0.0
+## Category: BayzUI
+## X-License: GPL-3.0
+## X-Website: https://github.com/BayzUI/BayzUI-Bags
+## X-Donate: https://buymeacoffee.com/qqhrqqhr2
+## IconTexture: Interface\AddOns\BayzUI-Bags\Media\Icon
+## AddonCompartmentFunc: BayzUI_Bags_OnAddonCompartmentClick
+## X-Curse-Project-ID: 1757680
+## SavedVariables: BayzUI_BagsDB, BayzUI_BagsV2, BayzUI_SharedData, BayzUI_ShareStore_Bags
+## OptionalDeps: BayzUI-Data, BayzUI-Professions, BayzUI-Tooltip
+
+Libs\BayzUIGamePad\GamePad.lua
+Libs\BayzUISkin\Skin.lua
+Libs\BayzUIShare\Share.lua
+Libs\BayzUISettings\Settings.lua
+Core\Bootstrap.lua
+Core\Locales.lua
+Core\API.lua
+Modules\Locks.lua
+Data\Reagents.lua
+Modules\Search.lua
+Modules\Inventory.lua
+Modules\Model.lua
+Modules\Actions.lua
+Modules\MoneyLog.lua
+Modules\Merchant.lua
+Modules\Auction.lua
+Modules\History.lua
+Core\Rollback.lua
+Modules\PriceCatalog.lua
+UI\Widgets.lua
+UI\PriceGraph.lua
+Modules\AuctionCart.lua
+Modules\AuctionTrade.lua
+Modules\AuctionSellList.lua
+UI\Window.lua
+Modules\Disenchant.lua
+Modules\QuickJunk.lua
+UI\LanguageDropdown.lua
+UI\Options.lua
+UI\BlizzardPanel.lua
+Core\Events.lua
