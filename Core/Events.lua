@@ -7,10 +7,10 @@ local function bzTipsOn()
     return not ok or on ~= false
 end
 local frame = CreateFrame("Frame")
-local events = { "ADDON_LOADED", "PLAYER_LOGIN", "PLAYER_LOGOUT", "BAG_UPDATE_DELAYED", "BAG_UPDATE", "ITEM_LOCK_CHANGED",
+local events = { "ADDON_LOADED", "PLAYER_LOGIN", "PLAYER_LOGOUT", "PLAYER_ENTERING_WORLD", "BAG_UPDATE_DELAYED", "BAG_UPDATE", "ITEM_LOCK_CHANGED",
     "GET_ITEM_INFO_RECEIVED", "ITEM_DATA_LOAD_RESULT", "PLAYER_MONEY", "BANKFRAME_OPENED", "BANKFRAME_CLOSED", "PLAYERBANKSLOTS_CHANGED", "BAG_CONTAINER_UPDATE", "BANK_TABS_CHANGED",
     "AUCTION_HOUSE_SHOW", "AUCTION_HOUSE_CLOSED", "AUCTION_ITEM_LIST_UPDATE", "REPLICATE_ITEM_LIST_UPDATE",
-    "MERCHANT_SHOW", "MERCHANT_CLOSED", "MAIL_SHOW", "MAIL_CLOSED", "TRADE_SHOW", "TRADE_CLOSED", "PLAYER_REGEN_DISABLED", "PLAYER_REGEN_ENABLED", "PLAYER_EQUIPMENT_CHANGED", "BAG_UPDATE_COOLDOWN",
+    "MERCHANT_SHOW", "MERCHANT_CLOSED", "MAIL_SHOW", "MAIL_CLOSED", "MAIL_INBOX_UPDATE", "TRADE_SHOW", "TRADE_CLOSED", "PLAYER_REGEN_DISABLED", "PLAYER_REGEN_ENABLED", "PLAYER_EQUIPMENT_CHANGED", "BAG_UPDATE_COOLDOWN",
     "QUEST_ACCEPTED", "QUEST_REMOVED", "PLAYER_INTERACTION_MANAGER_FRAME_HIDE", "CURRENCY_DISPLAY_UPDATE" }
 for _, event in ipairs(events) do pcall(frame.RegisterEvent, frame, event) end
 
@@ -51,19 +51,12 @@ end
 
 local parking = CreateFrame("Frame"); parking:Hide()
 local parkedFrom = {}
+local bagFrameNames = {}
+local parkingPending = false
+local wake
 local function combinedBags()
     local f = _G.ContainerFrameCombinedBags
     return type(f) == "table" and type(f.SetParent) == "function" and f or nil
-end
-local function blizzardBagFrames()
-    local list = {}
-    local combined = combinedBags()
-    if combined then list[#list + 1] = combined end
-    for i = 1, math.max(tonumber(NUM_CONTAINER_FRAMES) or 0, 13) do
-        local f = _G["ContainerFrame" .. i]
-        if type(f) == "table" and type(f.SetParent) == "function" then list[#list + 1] = f end
-    end
-    return list
 end
 local function isParked(f) return f:GetParent() == parking end
 local function parked()
@@ -78,18 +71,33 @@ local function unpark(f)
     setParent(f, parkedFrom[f] or UIParent)
     parkedFrom[f] = nil
 end
-function ns.SyncBagParking()
-    local want = ns.cfg.replace and ns.window
-    for _, f in ipairs(blizzardBagFrames()) do
-        if not locked(f) and not f:IsShown() then
-            if want and not isParked(f) then
-                parkedFrom[f] = f:GetParent()
-                setParent(f, parking)
-            elseif not want and isParked(f) then
-                unpark(f)
-            end
-        end
+local function syncBagFrame(f, want)
+    if type(f) ~= "table" or type(f.SetParent) ~= "function" then return false end
+    local already = isParked(f)
+    if already == want then return false end
+    if locked(f) or f:IsShown() then return true end
+    if want then
+        parkedFrom[f] = f:GetParent()
+        setParent(f, parking)
+    else
+        unpark(f)
     end
+    return false
+end
+function ns.SyncBagParking()
+    local want = (ns.cfg.replace and ns.window) and true or false
+    local pending = syncBagFrame(combinedBags(), want)
+    local total = math.max(tonumber(NUM_CONTAINER_FRAMES) or 0, 13)
+    for i = 1, total do
+        local name = bagFrameNames[i]
+        if not name then
+            name = "ContainerFrame" .. i
+            bagFrameNames[i] = name
+        end
+        if syncBagFrame(_G[name], want) then pending = true end
+    end
+    parkingPending = pending
+    if pending and wake then wake() end
 end
 
 local function clearNewItems()
@@ -178,7 +186,15 @@ local function replaceBags()
 
     hook("ContainerFrame_SetFullScreenFrame", function() ns.SyncBagParking() end)
     hook("ContainerFrame_ClearFullScreenFrame", function() ns.SyncBagParking() end)
-    if ns.window then pcall(ns.window.HookScript, ns.window, "OnHide", clearNewItems) end
+    if ns.window then
+        pcall(ns.window.HookScript, ns.window, "OnHide", clearNewItems)
+        pcall(ns.window.HookScript, ns.window, "OnShow", function()
+            if ns.ready then
+                ns.Auction.SyncPrices()
+                if wake then wake() end
+            end
+        end)
+    end
 
     local bags = combinedBags()
     if bags then
@@ -212,6 +228,11 @@ local function init()
     ns.History.Init()
     ns.Auction.SyncPrices()
     ns.ScanStorage("bags")
+    ns.ScanEquipped()
+    if ns.Locks then
+        if ns.Locks.SubscribeWishlist then ns.Locks.SubscribeWishlist() end
+        if ns.Locks.SyncWishlist then ns.Locks.SyncWishlist(true) end
+    end
     ns.PrepareTooltipCounts()
     ns.RegisterTooltipRows()
     ns.CreateWindow()
@@ -243,25 +264,36 @@ local function init()
     end
     ns.ready = true
     ns.WarmSecureSlots("bags")
+    if wake then wake() end
 end
 frame:SetScript("OnEvent", function(_, event, arg, success)
     if event == "PLAYER_LOGIN" then init(); return end
+    if event == "ADDON_LOADED" then
+        if ns.ready and ns.Locks and ns.Locks.SubscribeWishlist and ns.Locks.SubscribeWishlist() then
+            if ns.Locks.SyncWishlist then ns.Locks.SyncWishlist(true) end
+        end
+        return
+    end
     if not ns.ready then return end
-    if event == "BAG_UPDATE_DELAYED" or event == "BAG_UPDATE" or event == "ITEM_LOCK_CHANGED"
+    if event == "PLAYER_ENTERING_WORLD" then
+        ns.ScanEquipped()
+        if ns.Locks and ns.Locks.SubscribeWishlist then ns.Locks.SubscribeWishlist() end
+    elseif event == "BAG_UPDATE_DELAYED" or event == "BAG_UPDATE" or event == "ITEM_LOCK_CHANGED"
         or event == "PLAYERBANKSLOTS_CHANGED" or event == "BAG_CONTAINER_UPDATE" or event == "BANK_TABS_CHANGED" or event == "PLAYER_EQUIPMENT_CHANGED"
         or event == "QUEST_ACCEPTED" or event == "QUEST_REMOVED" then
+        if event == "PLAYER_EQUIPMENT_CHANGED" then ns.ScanEquipped() end
         ns.Dirty()
 
         if event == "BAG_CONTAINER_UPDATE" or event == "BANK_TABS_CHANGED" then
             ns.WarmSecureSlots("bags"); ns.WarmSecureSlots("bank")
         end
-    elseif event == "BAG_UPDATE_COOLDOWN" then ns.viewDirty = true
+    elseif event == "BAG_UPDATE_COOLDOWN" then ns.viewDirty = true; if wake then wake() end
     elseif event == "GET_ITEM_INFO_RECEIVED" or event == "ITEM_DATA_LOAD_RESULT" then
 
         if success ~= false then
             ns.PriceCatalog.MetadataReady(arg)
             if ns.waitingInventory[arg] then ns.waitingInventory[arg] = nil; ns.Dirty() end
-            if ns.visiblePriceWaiting and ns.visiblePriceWaiting[arg] then ns.visiblePriceWaiting[arg] = nil; ns.viewDirty = true end
+            if ns.visiblePriceWaiting and ns.visiblePriceWaiting[arg] then ns.visiblePriceWaiting[arg] = nil; ns.viewDirty = true; if wake then wake() end end
         else ns.PriceCatalog.MetadataFailed(arg) end
     elseif event == "CURRENCY_DISPLAY_UPDATE" then
 
@@ -275,23 +307,42 @@ frame:SetScript("OnEvent", function(_, event, arg, success)
         if wasShown then ns.Refresh() else ns.Show() end
 
         if ns.cfg.replace and not wasShown then bagHook.openedBy = true end
+        if wake then wake() end
     elseif event == "BANKFRAME_CLOSED" then
 
         ns.state.bank = false; ns.moveQueue = nil; ns.Refresh()
-    elseif event == "AUCTION_HOUSE_SHOW" then ns.state.auction = true; ns.Refresh()
-    elseif event == "AUCTION_HOUSE_CLOSED" then ns.state.auction = false; ns.Auction.replicaReady = nil; ns.Auction.Stop()
-    elseif event == "AUCTION_ITEM_LIST_UPDATE" then ns.Auction.Results(false)
-    elseif event == "REPLICATE_ITEM_LIST_UPDATE" then ns.Auction.Results(true)
+    elseif event == "AUCTION_HOUSE_SHOW" then
+        ns.state.auction = true
+        ns.state.neutralAuction = ns.DetectNeutralAuction and ns.DetectNeutralAuction() or false
+        if ns.state.neutralAuction then
+            if ns.Auction.SyncNeutralPrices then ns.Auction.SyncNeutralPrices() end
+        else
+            ns.Auction.MarkSyncDirty()
+        end
+        ns.Refresh(); if wake then wake() end
+    elseif event == "AUCTION_HOUSE_CLOSED" then
+        ns.state.auction = false
+        ns.state.neutralAuction = false
+        ns.Auction.replicaReady = nil
+        ns.Auction.Stop()
+        ns.Auction.MarkSyncDirty()
+        if wake then wake() end
+    elseif event == "AUCTION_ITEM_LIST_UPDATE" then ns.Auction.Results(false); if wake then wake() end
+    elseif event == "REPLICATE_ITEM_LIST_UPDATE" then ns.Auction.Results(true); if wake then wake() end
     elseif event == "PLAYER_REGEN_DISABLED" then ns.moveQueue = nil; ns.Refresh()
     elseif event == "PLAYER_REGEN_ENABLED" then
         ns.AfterCombat()
+        ns.SyncBagParking()
         ns.WarmSecureSlots("bags"); ns.WarmSecureSlots("bank")
-    elseif event == "PLAYER_LOGOUT" then ns.ScanStorage("bags"); if ns.state.bank then ns.ScanStorage("bank") end
-    elseif event == "MERCHANT_SHOW" then ns.state.merchant = true; ns.Merchant.OnShow()
+        if wake then wake() end
+    elseif event == "PLAYER_LOGOUT" then ns.ScanStorage("bags"); ns.ScanEquipped(); if ns.state.bank then ns.ScanStorage("bank") end
+    elseif event == "MERCHANT_SHOW" then ns.state.merchant = true; ns.Merchant.OnShow(); if wake then wake() end
     elseif event == "MERCHANT_CLOSED" then ns.state.merchant = false; ns.Merchant.OnClosed(); ns.moveQueue = nil; ns.Refresh()
-    elseif event == "MAIL_SHOW" then ns.state.mail = true
+    elseif event == "MAIL_SHOW" then ns.state.mail = true; ns.ScanMail(); if wake then wake() end
+    elseif event == "MAIL_INBOX_UPDATE" then
+        if ns.ScanMail() and ns.window and ns.window:IsShown() then ns.viewDirty = true; if wake then wake() end end
     elseif event == "MAIL_CLOSED" then ns.state.mail = false; ns.moveQueue = nil; ns.Refresh()
-    elseif event == "TRADE_SHOW" then ns.state.trade = true
+    elseif event == "TRADE_SHOW" then ns.state.trade = true; if wake then wake() end
     elseif event == "TRADE_CLOSED" then ns.state.trade = false; ns.moveQueue = nil; ns.Refresh()
     elseif event == "PLAYER_INTERACTION_MANAGER_FRAME_HIDE" then
         local key = closedInteraction(arg)
@@ -303,32 +354,74 @@ frame:SetScript("OnEvent", function(_, event, arg, success)
     end
 end)
 local elapsed, scanElapsed, shareElapsed = 0, 0, 0
-frame:SetScript("OnUpdate", function(_, dt)
+local tickActive = false
+local function hasActiveWork()
+    if ns.dirty or ns.viewDirty or ns.holdPending or ns.priceScrollDirty or ns.moveQueue or parkingPending then
+        return true
+    end
+    if ns.window and ns.window:IsShown() then return true end
+    local st = ns.state
+    if st and (st.bank or st.auction or st.merchant or st.mail or st.trade) then return true end
+    if ns.noHoldUntil and GetTime() < ns.noHoldUntil then return true end
+    if ns.Auction and (ns.Auction.job or ns.Auction.syncWork or ns.Auction.syncDirty) then return true end
+    if ns.History and ns.History.HasWork and ns.History.HasWork() then return true end
+    if ns.PriceCatalog and ns.PriceCatalog.HasWork and ns.PriceCatalog.HasWork() then return true end
+    return false
+end
+local function onUpdate(_, dt)
     if not ns.ready then return end
     elapsed, scanElapsed, shareElapsed = elapsed + dt, scanElapsed + dt, shareElapsed + dt
 
-    if ns.NoHoldFor and ns.API.CursorBusy() then ns.NoHoldFor(1) end
+    local winShown = ns.window and ns.window:IsShown()
+    if winShown and ns.NoHoldFor and (ns.holdPending or (ns.HandoverOpen and ns.HandoverOpen())) and ns.API.CursorBusy() then
+        ns.NoHoldFor(1)
+    end
     ns.PriceCatalog.Tick()
     ns.History.Tick()
     if ns.priceScrollDirty then ns.priceScrollDirty = false; ns.Refresh() end
-    if ns.Auction.syncWork then ns.Auction.SyncPrices(); shareElapsed = 0
-    elseif shareElapsed >= 1 then shareElapsed = 0; ns.Auction.SyncPrices() end
+    if ns.Auction.syncWork then
+        ns.Auction.SyncPrices(); shareElapsed = 0
+    elseif ns.Auction.syncDirty then
+        shareElapsed = 0; ns.Auction.SyncPrices()
+    elseif shareElapsed >= 1 then
+        shareElapsed = 0
+        if ns.state.auction or winShown then ns.Auction.SyncPrices() end
+    end
     if elapsed >= .15 then
         elapsed = 0
-
-        ns.SyncBagParking()
-        ns.TickMove()
+        if parkingPending then ns.SyncBagParking() end
+        if ns.moveQueue then ns.TickMove() end
         if ns.dirty then
-
             if ns.noHoldUntil and GetTime() < ns.noHoldUntil then ns.NoHoldFor(1.5) end
             ns.dirty = false; ns.ScanStorage("bags")
             if ns.state.bank then ns.ScanStorage("bank") end
             ns.viewDirty = true
         end
-        if ns.viewDirty then ns.viewDirty = false; ns.Refresh(true)
-
-        elseif ns.holdPending and not ns.HoldPlaces() then ns.holdPending = false; ns.Refresh() end
+        if ns.viewDirty then
+            ns.viewDirty = false; ns.Refresh(true)
+        elseif ns.holdPending and not ns.HoldPlaces() then
+            ns.holdPending = false; ns.Refresh()
+        end
     end
-    if scanElapsed >= .1 then scanElapsed = 0; ns.Auction.Tick() end
-end)
+    if ns.Auction.job then
+        if ns.Auction.job.reading then
+            scanElapsed = 0
+            ns.Auction.Tick()
+        elseif scanElapsed >= .1 then
+            scanElapsed = 0
+            ns.Auction.Tick()
+        end
+    end
+    if not hasActiveWork() then
+        elapsed, scanElapsed, shareElapsed = 0, 0, 0
+        tickActive = false
+        frame:SetScript("OnUpdate", nil)
+    end
+end
+wake = function()
+    if not ns.ready or tickActive then return end
+    tickActive = true
+    frame:SetScript("OnUpdate", onUpdate)
+end
+ns.WakeEvents = wake
 ns.eventFrame = frame

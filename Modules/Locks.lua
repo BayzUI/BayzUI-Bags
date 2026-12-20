@@ -2,6 +2,8 @@ local _, ns = ...
 
 local L = {}; ns.Locks = L
 local ACCOUNT = "*"
+local autoLocked, manualUnlocked = {}, {}
+local wishlistSubscribed = false
 local function lists()
     if not ns.db then return nil end
     if type(ns.db.locks) ~= "table" then ns.db.locks = {} end
@@ -18,6 +20,24 @@ local function list(key, create)
     return t
 end
 
+function ns.IsWishlisted(itemID, res)
+    if type(res) == "table" and res.wish == true then return true end
+    if issecretvalue and issecretvalue(itemID) then return false end
+    itemID = tonumber(itemID)
+    if not itemID or itemID < 1 or itemID ~= math.floor(itemID) then return false end
+    local bgf = rawget(_G, "BayzUI_BestGear")
+    if type(bgf) == "table" then
+        if type(bgf.IsWishlisted) == "function" then
+            local ok, wished = pcall(bgf.IsWishlisted, itemID)
+            if ok and not (issecretvalue and issecretvalue(wished)) and wished == true then return true end
+        elseif type(bgf.IsReviewWish) == "function" then
+            local ok, wished = pcall(bgf.IsReviewWish, itemID)
+            if ok and not (issecretvalue and issecretvalue(wished)) and wished == true then return true end
+        end
+    end
+    return false
+end
+
 function L.Kind(id, charKey)
     id = tonumber(id)
     if not id or not ns.cfg or not ns.cfg.itemLock then return nil end
@@ -29,6 +49,109 @@ function L.Kind(id, charKey)
 end
 function L.IsLocked(id, charKey) return L.Kind(id, charKey) ~= nil end
 
+function L.ItemInBags(id)
+    id = tonumber(id)
+    local char = id and ns.db and ns.db.characters and ns.db.characters[ns.player]
+    local bagItems = char and char.bags and char.bags.items
+    if type(bagItems) ~= "table" then return false end
+    for _, item in ipairs(bagItems) do
+        if type(item) == "table" and tonumber(item.id) == id then return true end
+    end
+    return false
+end
+
+function L.AutoLockWishlist(id, quiet)
+    if issecretvalue and issecretvalue(id) then return false end
+    id = tonumber(id)
+    if not id or id < 1 or id ~= math.floor(id) then return false end
+    if not ns.cfg or not ns.cfg.itemLock or not ns.cfg.autoLockWishlist then return false end
+    if manualUnlocked[id] or L.IsLocked(id) then return false end
+    local t = list(ns.player, true)
+    if not t then return false end
+    t[id] = true
+    autoLocked[id] = true
+    if not quiet and ns.Print then
+        local name = (ns.API and ns.API.Info and ns.API.Info(id)) or ("#" .. id)
+        ns.Print(string.format(ns.Text("lockWishlistOn"), name))
+    end
+    ns.viewDirty = true
+    ns.tooltipCountVersion = (ns.tooltipCountVersion or 0) + 1
+    if ns.WakeEvents then ns.WakeEvents() end
+    return true
+end
+
+function L.SyncWishlist(quiet)
+    if not ns.cfg or not ns.cfg.itemLock or not ns.cfg.autoLockWishlist then return 0 end
+    local char = ns.db and ns.db.characters and ns.db.characters[ns.player]
+    local bagItems = char and char.bags and char.bags.items
+    if type(bagItems) ~= "table" then return 0 end
+    local added = 0
+    for _, item in ipairs(bagItems) do
+        local id = type(item) == "table" and tonumber(item.id) or nil
+        if id and ns.IsWishlisted(id) and L.AutoLockWishlist(id, quiet) then
+            added = added + 1
+        end
+    end
+    return added
+end
+
+function L.OnWishlistChanged(a, b, c)
+    local id, wished
+    if not (issecretvalue and issecretvalue(a)) and type(a) == "number" then
+        id, wished = a, b
+    elseif not (issecretvalue and issecretvalue(b)) and type(b) == "number" then
+        id, wished = b, c
+    end
+    if issecretvalue and issecretvalue(wished) then wished = nil end
+    if id then
+        if wished == false then
+            if autoLocked[id] then
+                local own = list(ns.player, false)
+                if own then own[id] = nil end
+                autoLocked[id] = nil
+            end
+        else
+            manualUnlocked[id] = nil
+            if (wished == true or ns.IsWishlisted(id)) and L.ItemInBags(id) then
+                L.AutoLockWishlist(id, false)
+            end
+        end
+    else
+        L.SyncWishlist(true)
+    end
+    ns.viewDirty = true
+    ns.tooltipCountVersion = (ns.tooltipCountVersion or 0) + 1
+    if ns.WakeEvents then ns.WakeEvents() end
+end
+
+function L.SubscribeWishlist()
+    if wishlistSubscribed then return true end
+    local bgf = rawget(_G, "BayzUI_BestGear")
+    if type(bgf) ~= "table" then return false end
+    local hook = bgf.OnWishlistChanged
+    if type(hook) == "function" then
+        local ok = pcall(hook, L.OnWishlistChanged)
+        if ok then wishlistSubscribed = true; return true end
+    elseif type(hook) == "table" then
+        if type(hook.Register) == "function" then
+            local ok = pcall(hook.Register, hook, L.OnWishlistChanged)
+            if ok then wishlistSubscribed = true; return true end
+        elseif type(hook.RegisterCallback) == "function" then
+            local ok = pcall(hook.RegisterCallback, hook, L.OnWishlistChanged)
+            if ok then wishlistSubscribed = true; return true end
+        else
+            hook[#hook + 1] = L.OnWishlistChanged
+            wishlistSubscribed = true
+            return true
+        end
+    end
+    return false
+end
+
+function L.ResetWishlistState()
+    autoLocked, manualUnlocked, wishlistSubscribed = {}, {}, false
+end
+
 function L.Toggle(id, accountWide)
     id = tonumber(id)
     if not id or not ns.cfg.itemLock then return end
@@ -38,6 +161,11 @@ function L.Toggle(id, accountWide)
     if not t[id] then
         local other = list(accountWide and ns.player or ACCOUNT, false)
         if other then other[id] = nil end
+        manualUnlocked[id] = true
+        autoLocked[id] = nil
+    else
+        manualUnlocked[id] = nil
+        autoLocked[id] = nil
     end
     local name = ns.API.Info(id) or ("#" .. id)
     local key = t[id] and (accountWide and "lockAccountOn" or "lockOn") or "lockOff"
@@ -47,6 +175,10 @@ end
 function L.ClearAll()
     local all = lists()
     if not all then return end
+    for _, key in ipairs({ ns.player, ACCOUNT }) do
+        for id in pairs(list(key, false) or {}) do manualUnlocked[id] = true end
+    end
+    autoLocked = {}
     all[ns.player], all[ACCOUNT] = nil, nil
     ns.viewDirty = true
 end

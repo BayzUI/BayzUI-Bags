@@ -524,7 +524,7 @@ local function buildLedgerWindow()
     f:RegisterForDrag("LeftButton")
     f:SetScript("OnDragStart", function(self) self:StartMoving() end)
     f:SetScript("OnDragStop", function(self) self:StopMovingOrSizing() end)
-    if UI and UI.ApplySurface then UI.ApplySurface(f) else
+    if UI and UI.Surface then UI.Surface(f) else
         local bg = f:CreateTexture(nil, "BACKGROUND")
         bg:SetAllPoints()
         bg:SetColorTexture(0.06, 0.08, 0.13, 0.96)
@@ -532,26 +532,48 @@ local function buildLedgerWindow()
     if ns.Skin and ns.Skin.Window then pcall(ns.Skin.Window, f) end
 
     local isKo = function() return ns.Lang and ns.Lang("ko", "en") == "ko" end
+    f.headerBg = f:CreateTexture(nil, "BACKGROUND", nil, 1)
+    f.headerBg:SetPoint("TOPLEFT", 1, -1); f.headerBg:SetPoint("TOPRIGHT", -1, -1); f.headerBg:SetHeight(40)
+    if UI and UI.Theme and UI.Theme.panel then f.headerBg:SetColorTexture(unpack(UI.Theme.panel))
+    else f.headerBg:SetColorTexture(0.114, 0.157, 0.192, 0.96) end
+    f.brandLine = f:CreateTexture(nil, "ARTWORK")
+    f.brandLine:SetPoint("TOPLEFT", 1, -40); f.brandLine:SetPoint("TOPRIGHT", -1, -40); f.brandLine:SetHeight(2)
+    if UI and UI.Theme and UI.Theme.accent then f.brandLine:SetColorTexture(unpack(UI.Theme.accent))
+    else f.brandLine:SetColorTexture(0.94, 0.72, 0.42, 1) end
+    f.brandIcon = f:CreateTexture(nil, "ARTWORK")
+    f.brandIcon:SetSize(20, 20); f.brandIcon:SetPoint("TOPLEFT", 12, -10)
+    f.brandIcon:SetTexture("Interface\\AddOns\\BayzUI-Bags\\Media\\Icon")
     f.title = f:CreateFontString(nil, "OVERLAY", "GameFontNormalLarge")
-    f.title:SetPoint("TOPLEFT", 16, -14)
+    f.title:SetPoint("TOPLEFT", 38, -12)
     f.title:SetTextColor(0.95, 0.78, 0.35)
+    if ns.Skin and ns.Skin.Header then pcall(ns.Skin.Header, f, f.brandLine, f.headerBg) end
 
-    local closeBtn = CreateFrame("Button", nil, f, "UIPanelCloseButton")
-    closeBtn:SetPoint("TOPRIGHT", -4, -4)
-    closeBtn:SetScript("OnClick", function() f:Hide() end)
+    local closeBtn
+    if UI and UI.CloseButton then
+        closeBtn = UI.CloseButton(f, function() f:Hide() end)
+        closeBtn:ClearAllPoints()
+        closeBtn:SetPoint("TOPRIGHT", -8, -8)
+        closeBtn:SetSize(24, 24)
+    else
+        closeBtn = CreateFrame("Button", nil, f, "UIPanelCloseButton")
+        closeBtn:SetPoint("TOPRIGHT", -4, -4)
+        closeBtn:SetScript("OnClick", function() f:Hide() end)
+    end
+    f.closeBtn = closeBtn
 
     f.tab = "ledger"
-    local tabLedger = UI and UI.Button and UI.Button(f, isKo() and "골드 원장 (24시간)" or "Gold Ledger (24h)", 160, function()
+    local tabLedger = UI and UI.Button and UI.Button(f, isKo() and "골드 원장 (24시간)" or "Gold Ledger (24h)", 168, function()
         f.tab = "ledger"; f._refresh()
     end) or CreateFrame("Button", nil, f)
-    tabLedger:SetPoint("TOPLEFT", 16, -42)
+    tabLedger:SetPoint("TOPLEFT", 16, -48)
     local tabTrades = UI and UI.Button and UI.Button(f, isKo() and "거래 내역" or "Trade History", 140, function()
         f.tab = "trades"; f._refresh()
     end) or CreateFrame("Button", nil, f)
     tabTrades:SetPoint("LEFT", tabLedger, "RIGHT", 8, 0)
+    f.tabs = { ledger = tabLedger, trades = tabTrades }
 
     local ledgerPane = CreateFrame("Frame", nil, f)
-    ledgerPane:SetPoint("TOPLEFT", 16, -76)
+    ledgerPane:SetPoint("TOPLEFT", 16, -80)
     ledgerPane:SetPoint("BOTTOMRIGHT", -16, 16)
     f.summaryText = ledgerPane:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
     f.summaryText:SetPoint("TOPLEFT", 4, -4)
@@ -585,14 +607,20 @@ local function buildLedgerWindow()
     end
 
     local tradesPane = CreateFrame("Frame", nil, f)
-    tradesPane:SetPoint("TOPLEFT", 16, -76)
+    tradesPane:SetPoint("TOPLEFT", 16, -80)
     tradesPane:SetPoint("BOTTOMRIGHT", -16, 16)
     tradesPane:Hide()
 
-    local search = CreateFrame("EditBox", nil, tradesPane, "InputBoxTemplate")
-    search:SetSize(320, 24)
-    search:SetPoint("TOPLEFT", 8, -4)
-    search:SetAutoFocus(false)
+    local search
+    if UI and UI.Edit then
+        search = UI.Edit(tradesPane, 320, 24)
+        search:SetPoint("TOPLEFT", 2, -2)
+    else
+        search = CreateFrame("EditBox", nil, tradesPane, "InputBoxTemplate")
+        search:SetSize(320, 24)
+        search:SetPoint("TOPLEFT", 8, -4)
+        search:SetAutoFocus(false)
+    end
     search:SetScript("OnTextChanged", function() f._tradeOffset = 0; f._renderTrades() end)
     search:SetScript("OnEscapePressed", function(self) self:ClearFocus() end)
     f.tradeSearch = search
@@ -646,6 +674,10 @@ local function buildLedgerWindow()
         local ko = isKo()
         f.title:SetText(ko and "BayzUI - 가방 · 골드 원장 & 거래 내역" or "BayzUI - Bags · Gold Ledger & Trades")
         local showLedger = f.tab ~= "trades"
+        if UI and UI.Selected then
+            UI.Selected(tabLedger, showLedger)
+            UI.Selected(tabTrades, not showLedger)
+        end
         ledgerPane:SetShown(showLedger)
         tradesPane:SetShown(not showLedger)
         if showLedger then
@@ -654,13 +686,22 @@ local function buildLedgerWindow()
             if sum.goalCopper > 0 then
                 goalLine = string.format("\n%s: %s (%d%%)", ko and "일일 목표" or "Daily Goal", ns.Money(sum.goalCopper), sum.goalPct or 0)
             end
+            local function signedMoney(v)
+                v = tonumber(v) or 0
+                if v < 0 then
+                    return "|cffe77070-" .. ns.Money(math.abs(v)) .. "|r"
+                elseif v > 0 then
+                    return "|cff7fd07f+" .. ns.Money(v) .. "|r"
+                end
+                return ns.Money(0)
+            end
             f.summaryText:SetText(string.format(
                 "%s: |cff7fd07f+%s|r   %s: |cffe77070-%s|r   %s: %s\n%s: %s   GPH: %s%s",
                 ko and "오늘 수입" or "Today +", ns.Money(sum.todayGain),
                 ko and "지출" or "Spend -", ns.Money(sum.todaySpend),
-                ko and "순수익" or "Net", ns.Money(math.abs(sum.todayNet)),
-                ko and "이번 세션" or "Session", ns.Money(math.abs(sum.sessionNet)),
-                ns.Money(math.abs(sum.gph)), goalLine))
+                ko and "순수익" or "Net", signedMoney(sum.todayNet),
+                ko and "이번 세션" or "Session", signedMoney(sum.sessionNet),
+                signedMoney(sum.gph), goalLine))
             local peak = 1
             for h = 0, 23 do
                 local v = math.abs(sum.hours[h].net)
@@ -691,7 +732,8 @@ local function buildLedgerWindow()
         end
     end
 
-    if UISpecialFrames then UISpecialFrames[#UISpecialFrames + 1] = "BayzUIBagsLedgerFrame" end
+    if UI and UI.AddSpecialFrame then UI.AddSpecialFrame("BayzUIBagsLedgerFrame")
+    elseif UISpecialFrames then UISpecialFrames[#UISpecialFrames + 1] = "BayzUIBagsLedgerFrame" end
     local pad = rawget(_G, "BayzUI_GamePad")
     if type(pad) == "table" and type(pad.KeepOnScreen) == "function" then pcall(pad.KeepOnScreen, f) end
     f:Hide()

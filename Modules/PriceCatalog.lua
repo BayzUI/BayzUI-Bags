@@ -509,6 +509,8 @@ local function scanTooltipLines(id)
     return out
 end
 
+local isLoaded
+
 function Catalog.BagSlots(id)
     if bagSlotsCache[id] ~= nil then return bagSlotsCache[id] or nil end
     local lines = scanTooltipLines(id)
@@ -695,6 +697,18 @@ local function matchesAHFilters(entry)
     return true
 end
 
+local function safeSortNum(v)
+    if issecretvalue and issecretvalue(v) then return 0 end
+    local n = tonumber(v)
+    if not n or n ~= n or n == math.huge or n == -math.huge then return 0 end
+    return n
+end
+
+local function safeSortStr(v)
+    if issecretvalue and issecretvalue(v) then return "" end
+    return type(v) == "string" and v or ""
+end
+
 function Catalog.SortCurrent(c)
     if not c or not c.rows or #c.rows <= 1 then return end
     local market = ns.db and ns.db.markets and ns.db.markets[c.market]
@@ -702,39 +716,59 @@ function Catalog.SortCurrent(c)
     local sk = Catalog.sortKey or "price"
     local asc = Catalog.sortAsc ~= false
     local detailKind = (Catalog.DetailColumn())
-    local valCache, nameCache = {}, {}
-    if sk == "name" or sk == "detail" then
-        for _, id in ipairs(c.rows) do
-            local e = ns.Enrich({ id = id, count = 1 })
-            nameCache[id] = e.name or ""
-            if sk == "detail" then
-                valCache[id] = (Catalog.DetailValue(e, detailKind))
+    local keyCache = {}
+    if sk == "price" then
+        for i = 1, #c.rows do
+            local id = c.rows[i]
+            if id ~= nil then
+                local p = items[id]
+                keyCache[id] = safeSortNum(p and p.unit)
+            end
+        end
+    elseif sk == "time" then
+        for i = 1, #c.rows do
+            local id = c.rows[i]
+            if id ~= nil then
+                local p = items[id]
+                keyCache[id] = safeSortNum(p and p.time)
+            end
+        end
+    elseif sk == "detail" then
+        for i = 1, #c.rows do
+            local id = c.rows[i]
+            if id ~= nil then
+                local e = ns.Enrich({ id = id, count = 1 })
+                keyCache[id] = safeSortNum((Catalog.DetailValue(e, detailKind)))
+            end
+        end
+    elseif sk == "name" then
+        for i = 1, #c.rows do
+            local id = c.rows[i]
+            if id ~= nil then
+                local e = ns.Enrich({ id = id, count = 1 })
+                keyCache[id] = safeSortStr(e and e.name)
             end
         end
     end
     table.sort(c.rows, function(a, b)
-        local pa, pb = items[a], items[b]
-        if sk == "price" then
-            local ua, ub = (pa and pa.unit) or 0, (pb and pb.unit) or 0
-            if ua ~= ub then return asc and (ua < ub) or (ua > ub) end
-        elseif sk == "time" then
-            local ta, tb = (pa and pa.time) or 0, (pb and pb.time) or 0
-            if ta ~= tb then return asc and (ta < tb) or (ta > tb) end
-        elseif sk == "detail" then
-            local da, db = valCache[a] or 0, valCache[b] or 0
-            if da ~= db then return asc and (da < db) or (da > db) end
-        elseif sk == "name" then
-            local na, nb = nameCache[a] or "", nameCache[b] or ""
-            if na ~= nb then return asc and (na < nb) or (na > nb) end
+        if a == b then return false end
+        local ka, kb = keyCache[a], keyCache[b]
+        if ka ~= nil and kb ~= nil and ka ~= kb then
+            if asc then return ka < kb end
+            return ka > kb
         end
-        return a < b
+        if type(a) ~= type(b) then return type(a) < type(b) end
+        if type(a) == "number" or type(a) == "string" then return a < b end
+        return tostring(a) < tostring(b)
     end)
 end
 
 local function plainList(c)
     c.ids = {}
     local market = ns.db.markets[ns.market]
-    for id in pairs(market and market.items or {}) do c.ids[#c.ids + 1] = id end
+    for id in pairs(market and market.items or {}) do
+        if type(id) == "number" then c.ids[#c.ids + 1] = id end
+    end
     table.sort(c.ids)
 end
 
@@ -786,6 +820,7 @@ function Catalog.Get(query)
         c.needsData = hasAHFlt or (query:find("[<>=]") ~= nil)
         c.done = not c.predicate
         c.startAt = query:match("^%s*$") and 0 or (GetTime() + .15)
+        if c.predicate and ns.WakeEvents then ns.WakeEvents() end
     end
     return c
 end
@@ -806,12 +841,18 @@ function Catalog.MetadataReady(id)
     local market = ns.db and ns.db.markets[ns.market]
     if market and market.items and market.items[id] then remember(id, (ns.API.Info(id))) end
     local c = Catalog.current
-    if c and c.predicate then settle(c, id, true) end
+    if c and c.predicate then
+        settle(c, id, true)
+        if ns.WakeEvents then ns.WakeEvents() end
+    end
 end
 
 function Catalog.MetadataFailed(id)
     local c = Catalog.current
-    if c and c.predicate then settle(c, id, false) end
+    if c and c.predicate then
+        settle(c, id, false)
+        if ns.WakeEvents then ns.WakeEvents() end
+    end
 end
 
 function Catalog.StatusText(c)
@@ -859,12 +900,22 @@ local function showProgress(c)
 end
 
 local fill = { cursor = 0 }
+local function scheduleFill(delay)
+    if fill.timer or not (C_Timer and C_Timer.After) then return end
+    fill.timer = true
+    C_Timer.After(math.max(0.1, delay), function()
+        fill.timer = nil
+        if ns.ready and ns.db then Catalog.Fill() end
+    end)
+end
 function Catalog.Fill()
     local clock = GetTime()
     fill.startAt = fill.startAt or clock + FILL_DELAY
-    if fill.done == ns.market or clock < fill.startAt or clock < (fill.nextAt or 0) then return end
+    if fill.done == ns.market then return end
+    if clock < fill.startAt then scheduleFill(fill.startAt - clock); return end
+    if clock < (fill.nextAt or 0) then scheduleFill(fill.nextAt - clock); return end
     fill.nextAt = clock + FILL_GAP
-    if InCombatLockdown and InCombatLockdown() then return end
+    if InCombatLockdown and InCombatLockdown() then scheduleFill(FILL_GAP); return end
     if fill.market ~= ns.market or not fill.ids then
         local market = ns.db.markets[ns.market]
         fill.market, fill.ids, fill.cursor = ns.market, {}, 0
@@ -882,7 +933,21 @@ function Catalog.Fill()
             else asked = asked + 1; request(id) end
         end
     end
-    if fill.cursor >= #fill.ids then fill.done, fill.ids = ns.market, nil end
+    if fill.cursor >= #fill.ids then
+        fill.done, fill.ids = ns.market, nil
+    else
+        scheduleFill(FILL_GAP)
+    end
+end
+
+function Catalog.HasWork()
+    local c = Catalog.current
+    if c and c.predicate and ns.mode == "prices" and ns.window and ns.window:IsShown()
+        and not (c.done and c.waitingCount <= 0) then
+        return true
+    end
+    if fill.done ~= ns.market and not (C_Timer and C_Timer.After) then return true end
+    return false
 end
 
 function Catalog.Tick()

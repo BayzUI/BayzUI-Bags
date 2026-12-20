@@ -10,9 +10,64 @@ function ns.CategoryConfig(id)
     if type(cfg) ~= "table" then cfg = {}; ns.cfg.categories[id] = cfg end
     return cfg
 end
-function ns.Price(id)
-    local market = ns.db.markets[ns.market]
-    return market and market.items and market.items[id]
+local STALE_LOCAL_PRICE = 48 * 3600
+
+local function readCommunityQuote(id)
+    if ns.Auction and type(ns.Auction.ReadCommunityPrice) == "function" then
+        return ns.Auction.ReadCommunityPrice(id)
+    end
+    local share = _G.BayzUI_Share
+    if type(share) ~= "table" or type(share.GetCommunityPrice) ~= "function" then return nil end
+    local ok, a, b, c = pcall(share.GetCommunityPrice, id)
+    if not ok or a == nil then return nil end
+    local price, reporters, updatedAt
+    if type(a) == "table" then
+        price = tonumber(a.price or a.unit or a.median or a.p or a[1])
+        reporters = tonumber(a.reporters or a.count or a.n or a.voters or a[2]) or 1
+        updatedAt = tonumber(a.time or a.t or a.updatedAt or a.at or a[3])
+    else
+        price = tonumber(a)
+        reporters = tonumber(b) or 1
+        updatedAt = tonumber(c)
+    end
+    if not price or price <= 0 then return nil end
+    return math.floor(price + 0.5), math.max(1, math.floor(reporters)), updatedAt
+end
+
+function ns.Price(id, localOnly)
+    local market = ns.db and ns.db.markets and ns.db.markets[ns.market]
+    local quote = market and market.items and market.items[id]
+    if localOnly then
+        return quote
+    end
+    local nowTs = (type(GetServerTime) == "function" and GetServerTime()) or (type(time) == "function" and time()) or 0
+    local localUnit = type(quote) == "table" and tonumber(quote.unit) or nil
+    local localTime = type(quote) == "table" and tonumber(quote.time) or nil
+    local localFresh = localUnit and localUnit > 0
+        and (not localTime or localTime <= 0 or nowTs <= 0 or (nowTs - localTime) <= STALE_LOCAL_PRICE)
+    if localFresh then
+        return quote
+    end
+    local cPrice, cReporters, cTime = readCommunityQuote(id)
+    if cPrice and cPrice > 0 then
+        return {
+            unit = cPrice,
+            time = cTime or nowTs,
+            mode = "community",
+            source = "BayzUI Community",
+            community = true,
+            reporters = cReporters or 1,
+        }
+    end
+    return quote
+end
+
+function ns.GetPriceWithSource(id, localOnly)
+    local quote = ns.Price(id, localOnly)
+    if type(quote) ~= "table" or not tonumber(quote.unit) or tonumber(quote.unit) <= 0 then
+        return nil
+    end
+    return quote, quote.community == true and "community" or (quote.mode or "local")
 end
 function ns.BuildModel(snapshot, query)
     local predicate, err = ns.Search.Compile(query, true)
@@ -39,11 +94,14 @@ function ns.BuildModel(snapshot, query)
         end
     end
     local function sortItems(a, b)
-        if ns.cfg.itemSort == "quality" and a.quality ~= b.quality then return a.quality > b.quality end
-        if a.name ~= b.name then return a.name < b.name end
-        if a.quality ~= b.quality then return a.quality > b.quality end
-        if a.bag ~= b.bag then return a.bag < b.bag end
-        return a.slot < b.slot
+        local qa, qb = a.quality or 0, b.quality or 0
+        if ns.cfg.itemSort == "quality" and qa ~= qb then return qa > qb end
+        local na, nb = a.name or "", b.name or ""
+        if na ~= nb then return na < nb end
+        if qa ~= qb then return qa > qb end
+        local ba, bb = a.bag or 0, b.bag or 0
+        if ba ~= bb then return ba < bb end
+        return (a.slot or 0) < (b.slot or 0)
     end
     for _, s in ipairs(sections) do table.sort(s.items, sortItems) end
 

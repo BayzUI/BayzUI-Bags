@@ -64,11 +64,34 @@ end
 function UI.Frame(kind, name, parent)
     return CreateFrame(kind or "Frame", name, parent, BackdropTemplateMixin and "BackdropTemplate" or nil)
 end
-function UI.Label(parent, text, size)
+local function addSpecialFrame(name)
+    if type(UISpecialFrames) ~= "table" or type(name) ~= "string" or name == "" then return end
+    for i = 1, #UISpecialFrames do
+        if UISpecialFrames[i] == name then return end
+    end
+    UISpecialFrames[#UISpecialFrames + 1] = name
+end
+UI.AddSpecialFrame = addSpecialFrame
+function UI.ApplyFont(fs, kind, size)
+    if not fs then return end
+    local look = rawget(_G, "BayzUILook")
+    if type(look) == "table" and type(look.Text) == "function" then
+        pcall(look.Text, fs, kind or "none", size and { height = size } or nil)
+        return
+    end
+    if fs.GetFont and fs.SetFont then
+        local font, curSize, flags = fs:GetFont()
+        if font then
+            local outFlags = kind == "outline" and "OUTLINE" or (kind == "heavy" and "THICKOUTLINE" or (flags or ""))
+            fs:SetFont(font, size or curSize or 11, outFlags)
+        end
+    end
+end
+function UI.Label(parent, text, size, kind)
     local f = parent:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
     f:SetText(text or ""); f:SetJustifyH("LEFT")
     f:SetTextColor(unpack(UI.Theme.text))
-    if size then local font, _, flags = f:GetFont(); f:SetFont(font, size, flags) end
+    if size or kind then UI.ApplyFont(f, kind or "none", size) end
     return f
 end
 function UI.SetIcon(button, texture)
@@ -118,18 +141,21 @@ end
 local function paintPrimary(b)
     if b.primaryOn then
         b:SetBackdropColor(.31, .225, .135, 1); b:SetBackdropBorderColor(unpack(UI.Theme.accent))
-        b.text:SetTextColor(1, .88, .65, 1); b:SetAlpha(1)
+        if b.text then b.text:SetTextColor(1, .92, .72, 1) end
+        b:SetAlpha(1)
     else
-        b:SetBackdropColor(unpack(UI.Theme.panel)); b:SetBackdropBorderColor(unpack(UI.Theme.border))
-        b.text:SetTextColor(unpack(UI.Theme.muted)); b:SetAlpha(.55)
+        b:SetBackdropColor(.12, .16, .20, 1); b:SetBackdropBorderColor(.24, .32, .38, 1)
+        if b.text then b.text:SetTextColor(.68, .74, .80, 1) end
+        b:SetAlpha(.78)
     end
 end
 function UI.Primary(b, on)
     b.primaryOn = on ~= false
-    if ns.Skin then ns.Skin.Button(b, "gold") end
+    if ns.Skin then ns.Skin.Button(b, b.primaryOn and "gold" or "steel") end
     if not b.primaryHooked then
         b.primaryHooked = true
         b:HookScript("OnLeave", paintPrimary)
+        b:HookScript("OnShow", paintPrimary)
     end
     if b.SetEnabled then b:SetEnabled(b.primaryOn) end
     paintPrimary(b)
@@ -158,6 +184,7 @@ function UI.HeadBand(parent, y)
     local line = parent:CreateTexture(nil, "BORDER")
     line:SetPoint("TOPLEFT", band, "BOTTOMLEFT"); line:SetPoint("TOPRIGHT", band, "BOTTOMRIGHT"); line:SetHeight(1)
     line:SetColorTexture(UI.Theme.accent[1], UI.Theme.accent[2], UI.Theme.accent[3], .45)
+    band.line = line
     return band
 end
 function UI.Chrome(frame, title)
@@ -182,12 +209,14 @@ function UI.Button(parent, text, width, callback, icon)
     if ns.Skin then ns.Skin.Button(b) end
     b.text = UI.Label(b, text); b.text:SetPoint("CENTER"); b.text:SetWidth((width or 80) - 8); b.text:SetJustifyH("CENTER")
     b:SetScript("OnClick", callback)
-    b:SetScript("OnMouseDown", function(self) self.text:SetPoint("CENTER", 1, -1) end)
+    b:SetScript("OnMouseDown", function(self) if not self.IsEnabled or self:IsEnabled() then self.text:SetPoint("CENTER", 1, -1) end end)
     b:SetScript("OnMouseUp", function(self) self.text:SetPoint("CENTER", 0, 0) end)
     b:SetScript("OnEnter", function(self)
+        if self.IsEnabled and not self:IsEnabled() then return end
         self:SetBackdropBorderColor(unpack(UI.Theme.accent)); self:SetBackdropColor(unpack(UI.Theme.hover))
     end)
     b:SetScript("OnLeave", function(self)
+        self.text:SetPoint("CENTER", 0, 0)
         UI.Selected(self, self.selected)
     end)
     if icon then UI.SetIcon(b, icon) end
@@ -219,7 +248,7 @@ function ns.CreateItemNoteButton(parent)
     end
     local function open(button)
         if not editor then
-            editor = UI.Frame("Frame", nil, parent)
+            editor = UI.Frame("Frame", "BayzUIBagsItemNoteEditor", parent)
             editor:Hide()
             editor:SetSize(300, 76)
             editor:SetFrameStrata("DIALOG")
@@ -228,9 +257,18 @@ function ns.CreateItemNoteButton(parent)
             editor:SetPoint("BOTTOMRIGHT", button, "TOPRIGHT", 0, 4)
             UI.Surface(editor)
             if ns.Skin then ns.Skin.Window(editor) end
-            editor.title = UI.Label(editor, "")
-            editor.title:SetPoint("TOPLEFT", 12, -12)
-            UI.CloseButton(editor, function() editor:Hide() end)
+            editor.headerBg = editor:CreateTexture(nil, "BACKGROUND", nil, 1)
+            editor.headerBg:SetPoint("TOPLEFT", 1, -1); editor.headerBg:SetPoint("TOPRIGHT", -1, -1); editor.headerBg:SetHeight(31)
+            editor.headerBg:SetColorTexture(unpack(UI.Theme.panel))
+            editor.brandLine = editor:CreateTexture(nil, "ARTWORK")
+            editor.brandLine:SetPoint("TOPLEFT", 1, -31); editor.brandLine:SetPoint("TOPRIGHT", -1, -31); editor.brandLine:SetHeight(2)
+            editor.brandLine:SetColorTexture(unpack(UI.Theme.accent))
+            editor.title = UI.Label(editor, "", 12, "outline")
+            editor.title:SetPoint("TOPLEFT", 12, -10)
+            editor.title:SetTextColor(unpack(UI.Theme.accent))
+            if ns.Skin and ns.Skin.Header then ns.Skin.Header(editor, editor.brandLine, editor.headerBg) end
+            editor.close = UI.CloseButton(editor, function() editor:Hide() end)
+            editor.close:ClearAllPoints(); editor.close:SetPoint("TOPRIGHT", -6, -5); editor.close:SetSize(20, 20)
             editor.target = UI.Button(editor, "", 276, pickItem)
             editor.target:SetPoint("TOPLEFT", 12, -40)
             editor.target:SetScript("OnReceiveDrag", pickItem)
@@ -253,6 +291,15 @@ function ns.CreateItemNoteButton(parent)
                 editor.input:ClearFocus()
                 editor.itemID = nil
             end)
+            pcall(editor.RegisterEvent, editor, "GLOBAL_MOUSE_DOWN")
+            editor:SetScript("OnEvent", function(self)
+                if not self:IsShown() or not MouseIsOver then return end
+                if self.openedAt and GetTime and (GetTime() - self.openedAt) < 0.05 then return end
+                if MouseIsOver(self) or MouseIsOver(button) then return end
+                if not self.itemID and parent and MouseIsOver(parent) then return end
+                self:Hide()
+            end)
+            addSpecialFrame("BayzUIBagsItemNoteEditor")
             parent:HookScript("OnHide", function() editor:Hide() end)
         end
         if not editor:IsShown() then
@@ -264,6 +311,7 @@ function ns.CreateItemNoteButton(parent)
             editor.input:Hide()
             editor.hint:Hide()
             editor.save:Hide()
+            editor.openedAt = GetTime and GetTime() or 0
             editor:Show()
         end
         pickItem()
@@ -275,12 +323,32 @@ end
 function UI.CloseButton(parent, callback)
     local button = UI.Frame("Button", nil, parent); button:SetSize(UI.Sizes.close, UI.Sizes.close)
     button:SetPoint("TOPRIGHT", -14, -16); button:SetFrameLevel(parent:GetFrameLevel() + 5)
-    UI.Surface(button, unpack(UI.Theme.bg))
-    if ns.Skin then ns.Skin.Button(button, "red") end
+    UI.Surface(button, .227, .110, .118, 1)
     button.text = button:CreateFontString(nil, "OVERLAY", "GameFontNormal"); button.text:SetPoint("CENTER")
-    button.text:SetText("X"); button.text:SetTextColor(unpack(UI.Theme.muted))
-    button:SetScript("OnEnter", function(self) self:SetBackdropBorderColor(unpack(UI.Theme.warn)); self.text:SetTextColor(unpack(UI.Theme.warn)) end)
-    button:SetScript("OnLeave", function(self) self:SetBackdropBorderColor(unpack(UI.Theme.border)); self.text:SetTextColor(unpack(UI.Theme.muted)) end)
+    button.text:SetText("X"); button.text:SetTextColor(1, .96, .95, 1)
+    if ns.Skin then ns.Skin.Button(button, "red") end
+    local look = rawget(_G, "BayzUILook")
+    if type(look) == "table" and type(look.ControlIcon) == "function" then
+        pcall(look.ControlIcon, button, "close", 12, button.text, true)
+    end
+    button:HookScript("OnEnter", function(self)
+        if self.SetBackdropBorderColor then self:SetBackdropBorderColor(unpack(UI.Theme.warn)) end
+        if self.text and not self.bzControlOnly then self.text:SetTextColor(1, 1, 1, 1) end
+    end)
+    button:HookScript("OnLeave", function(self)
+        if self.SetBackdropBorderColor then self:SetBackdropBorderColor(.878, .388, .361, 1) end
+        if self.text and not self.bzControlOnly then self.text:SetTextColor(1, .96, .95, 1) end
+        local lk = rawget(_G, "BayzUILook")
+        if self.bzControlArt and type(lk) == "table" and type(lk.ControlState) == "function" then pcall(lk.ControlState, self, false) end
+    end)
+    button:HookScript("OnMouseDown", function(self)
+        local lk = rawget(_G, "BayzUILook")
+        if self.bzControlArt and type(lk) == "table" and type(lk.ControlState) == "function" then pcall(lk.ControlState, self, true) end
+    end)
+    button:HookScript("OnMouseUp", function(self)
+        local lk = rawget(_G, "BayzUILook")
+        if self.bzControlArt and type(lk) == "table" and type(lk.ControlState) == "function" then pcall(lk.ControlState, self, false) end
+    end)
     button:SetScript("OnClick", callback)
     return button
 end
@@ -294,24 +362,45 @@ function UI.Check(parent, text, checked, callback)
 end
 function ns.SelectCharacter(key)
     ns.selected, ns.moveQueue, ns.filterCategory = key, nil, nil
+    if ns.scroll then ns.scroll:SetVerticalScroll(0) end
     ns.Refresh()
 end
 function UI.Menu(title, entries)
     local menu = ns.menu
     if not menu then
-        menu = UI.Frame("Frame", nil, UIParent); ns.menu = menu
-        menu.buttons = {}; menu.label = UI.Label(menu, ""); menu.label:SetPoint("TOPLEFT", 12, -12)
+        menu = UI.Frame("Frame", "BayzUIBagsContextMenu", UIParent); ns.menu = menu
+        menu.buttons = {}
         UI.Surface(menu)
-        if ns.Skin then ns.Skin.Card(menu) end
+        if ns.Skin then ns.Skin.Window(menu) end
+        menu:SetClampedToScreen(true)
         menu:EnableMouse(true)
+        menu.headerBg = menu:CreateTexture(nil, "BACKGROUND", nil, 1)
+        menu.headerBg:SetPoint("TOPLEFT", 1, -1); menu.headerBg:SetPoint("TOPRIGHT", -1, -1); menu.headerBg:SetHeight(30)
+        menu.headerBg:SetColorTexture(unpack(UI.Theme.panel))
+        menu.brandLine = menu:CreateTexture(nil, "ARTWORK")
+        menu.brandLine:SetPoint("TOPLEFT", 1, -30); menu.brandLine:SetPoint("TOPRIGHT", -1, -30); menu.brandLine:SetHeight(2)
+        menu.brandLine:SetColorTexture(unpack(UI.Theme.accent))
+        menu.label = UI.Label(menu, "", 12, "outline"); menu.label:SetPoint("TOPLEFT", 12, -9)
+        menu.label:SetTextColor(unpack(UI.Theme.accent))
+        menu.title = menu.label
+        if ns.Skin and ns.Skin.Header then ns.Skin.Header(menu, menu.brandLine, menu.headerBg) end
+        menu.close = UI.CloseButton(menu, function() menu:Hide() end)
+        menu.close:ClearAllPoints(); menu.close:SetPoint("TOPRIGHT", -5, -5); menu.close:SetSize(20, 20)
+        pcall(menu.RegisterEvent, menu, "GLOBAL_MOUSE_DOWN")
+        menu:SetScript("OnEvent", function(self)
+            if not self:IsShown() or not MouseIsOver then return end
+            if self.openedAt and GetTime and (GetTime() - self.openedAt) < 0.05 then return end
+            if not MouseIsOver(self) then self:Hide() end
+        end)
+        addSpecialFrame("BayzUIBagsContextMenu")
     end
-    menu:SetFrameStrata("DIALOG"); menu:SetSize(280, 42 + #entries * 28)
+    menu:SetFrameStrata("DIALOG"); menu:SetSize(380, 44 + #entries * 28)
     menu:ClearAllPoints(); menu:SetPoint("CENTER"); menu.label:SetText(title)
     for i, entry in ipairs(entries) do
         local b = menu.buttons[i]
         if not b then
-            b = UI.Button(menu, "", 256, function(self) menu:Hide(); self.callback() end)
-            b:SetPoint("TOPLEFT", 12, -34 - (i - 1) * 28); menu.buttons[i] = b
+            b = UI.Button(menu, "", 356, function(self) menu:Hide(); self.callback() end)
+            b:SetPoint("TOPLEFT", 12, -38 - (i - 1) * 28); menu.buttons[i] = b
         end
         b:SetWidth(356); b.text:SetText(entry[1]); b.callback = entry[2]
         if entry[3] then UI.CharacterIcons(b, entry[3])
@@ -319,31 +408,41 @@ function UI.Menu(title, entries)
         b:Show()
     end
     for i = #entries + 1, #menu.buttons do menu.buttons[i]:Hide() end
+    menu.openedAt = GetTime and GetTime() or 0
     menu:Show()
-    menu:SetWidth(380)
 end
 function ns.CharacterMenu()
     local menu = ns.characterCombo
     if menu and menu:IsShown() then menu:Hide(); return end
     if not menu then
         menu = UI.Frame("Frame", "BayzUIBagsCharacterCombo", ns.window); ns.characterCombo = menu
-        UI.Surface(menu); menu:SetFrameStrata("DIALOG"); menu:EnableMouse(true)
+        UI.Surface(menu); menu:SetFrameStrata("DIALOG"); menu:SetClampedToScreen(true); menu:EnableMouse(true)
         if ns.Skin then ns.Skin.Card(menu) end
+        menu.accentTop = menu:CreateTexture(nil, "ARTWORK")
+        menu.accentTop:SetPoint("TOPLEFT", 1, -1); menu.accentTop:SetPoint("TOPRIGHT", -1, -1); menu.accentTop:SetHeight(2)
+        menu.accentTop:SetColorTexture(unpack(UI.Theme.accent))
         menu.buttons, menu.offset = {}, 0
         menu.renderRows = function(self)
             local keys = self.keys or {}
             self.offset = math.max(0, math.min(self.offset, math.max(0, #keys - 8)))
             local count, width = math.min(8, #keys), ns.window.character:GetWidth()
             local btnW = (#keys > 8) and (width - 16) or (width - 8)
-            self:SetSize(width, count * 28 + 8)
+            self:SetSize(width, count * 28 + 10)
             for i = 1, count do
                 local b = self.buttons[i]
                 if not b then
                     b = UI.Button(self, "", btnW, function(btn) self:Hide(); ns.SelectCharacter(btn.key) end)
-                    b:SetPoint("TOPLEFT", 4, -4 - (i - 1) * 28); self.buttons[i] = b
+                    b:SetPoint("TOPLEFT", 4, -6 - (i - 1) * 28); self.buttons[i] = b
                 end
                 b.key = keys[self.offset + i]; b:SetWidth(btnW)
-                b.text:SetText(b.key); UI.CharacterIcons(b, ns.db.characters[b.key])
+                if b.key == ns.ALL_CHARACTERS then
+                    b.text:SetText(ns.Text("allAlts"))
+                    if b.raceIcon then b.raceIcon:Hide() end
+                    UI.SetIcon(b, UI.icons.characters)
+                    if b.icon then b.icon:SetTexCoord(0, 1, 0, 1) end
+                else
+                    b.text:SetText(b.key); UI.CharacterIcons(b, ns.db.characters[b.key])
+                end
                 UI.Selected(b, b.key == ns.selected); b:Show()
             end
             for i = count + 1, #self.buttons do self.buttons[i]:Hide() end
@@ -356,7 +455,7 @@ function ns.CharacterMenu()
         end)
         if ns.GamePad and ns.GamePad.AttachRowListBar then
             menu.scrollBar = ns.GamePad.AttachRowListBar(menu, {
-                topOffset = -4, bottomOffset = 4, rightOffset = -3, wheelStep = 1, color = UI.Theme.accent,
+                topOffset = -6, bottomOffset = 4, rightOffset = -3, wheelStep = 1, color = UI.Theme.accent,
                 getState = function() return menu.offset or 0, 8, #(menu.keys or {}) end,
                 setOffset = function(v) menu.offset = v; menu:renderRows() end,
             })
@@ -366,12 +465,14 @@ function ns.CharacterMenu()
         menu:SetScript("OnEvent", function(self)
             if self:IsShown() and MouseIsOver and not MouseIsOver(self) and not MouseIsOver(ns.window.character) then self:Hide() end
         end)
-        UISpecialFrames[#UISpecialFrames + 1] = "BayzUIBagsCharacterCombo"
+        addSpecialFrame("BayzUIBagsCharacterCombo")
         ns.window:HookScript("OnHide", function() menu:Hide() end)
     end
-    local keys = {}
-    for key, c in pairs(ns.db.characters) do if c.realm == ns.realm then keys[#keys + 1] = key end end
-    table.sort(keys)
+    local charKeys = {}
+    for key, c in pairs(ns.db.characters) do if c.realm == ns.realm then charKeys[#charKeys + 1] = key end end
+    table.sort(charKeys)
+    local keys = { ns.ALL_CHARACTERS }
+    for _, key in ipairs(charKeys) do keys[#keys + 1] = key end
     menu.keys = keys
     menu:ClearAllPoints(); menu:SetPoint("TOPLEFT", ns.window.character, "BOTTOMLEFT", 0, -2)
     menu:renderRows()

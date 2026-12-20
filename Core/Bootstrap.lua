@@ -11,10 +11,12 @@ ns.defaults = {
     quickJunkBar = false, quickJunkThreshold = 5, quickJunkMaxQuality = 0, goldDailyGoal = 0,
 
     ahSell = true, ahUndercutMode = "copper", ahUndercutCopper = 1, ahUndercutPercent = 1,
-    ahBuyPanel = true, ahPriceTab = true, historyDays = 60, tooltipTrend = true,
-    itemLock = true,
+    ahBuyPanel = true, ahPriceTab = true, ahGraphDays = 14, ahSellHideVendor = false, historyDays = 60, tooltipTrend = true,
+    itemLock = true, autoLockWishlist = true, ahProfitBadge = true,
 }
-ns.state = { bank = false, auction = false, merchant = false, mail = false, trade = false }
+ns.ALL_CHARACTERS = "__ALL__"
+function ns.IsAllCharacters() return ns.selected == ns.ALL_CHARACTERS end
+ns.state = { bank = false, auction = false, neutralAuction = false, merchant = false, mail = false, trade = false }
 ns.newItems, ns.seen = {}, {}
 
 function ns.Copy(value)
@@ -45,7 +47,7 @@ function ns.InitDB()
     for k, v in pairs(ns.defaults) do
         if type(db.settings[k]) ~= type(v) then db.settings[k] = ns.Copy(v) end
     end
-    for _, key in ipairs({ "characters", "markets", "history", "locks", "auctionCart", "goldLedger", "tradeHistory", "quickJunkExcluded" }) do
+    for _, key in ipairs({ "characters", "markets", "history", "locks", "auctionCart", "goldLedger", "tradeHistory", "quickJunkExcluded", "ahRecentSearches" }) do
         if type(db[key]) ~= "table" then db[key] = {} end
     end
     local s = db.settings
@@ -68,6 +70,7 @@ function ns.InitDB()
     clamp("ahUndercutCopper", 0, 10000000); clamp("ahUndercutPercent", 0, 50); clamp("historyDays", 30, 120)
     s.ahUndercutCopper, s.historyDays = math.floor(s.ahUndercutCopper), math.floor(s.historyDays)
     if s.ahUndercutMode ~= "copper" and s.ahUndercutMode ~= "percent" then s.ahUndercutMode = "copper" end
+    if s.ahGraphDays ~= 7 and s.ahGraphDays ~= 14 and s.ahGraphDays ~= 30 then s.ahGraphDays = 14 end
     if s.view ~= "sections" and s.view ~= "grid" and s.view ~= "list" then s.view = "sections" end
     if (db.version or 1) < 2 and ns.API.ModernBank() then
         for _, char in pairs(db.characters) do
@@ -188,6 +191,63 @@ function ns.MergeEmptyRealm(db, name)
     end
 end
 
+local NEUTRAL_AH_NPCS = {
+    [8661] = true,
+    [9857] = true,
+    [9858] = true,
+    [15677] = true,
+    [15681] = true,
+}
+local NEUTRAL_AH_MAPS = {
+    [1434] = true,
+    [1446] = true,
+    [1452] = true,
+}
+local function npcCreatureID()
+    if type(UnitGUID) ~= "function" then return nil end
+    local ok, guid = pcall(UnitGUID, "npc")
+    if not ok or type(guid) ~= "string" or (type(issecretvalue) == "function" and issecretvalue(guid)) then return nil end
+    local id = guid:match("^Creature%-[^%-]+%-[^%-]+%-[^%-]+%-[^%-]+%-(%d+)%-")
+    return id and tonumber(id) or nil
+end
+function ns.DetectNeutralAuction()
+    local id = npcCreatureID()
+    if id and NEUTRAL_AH_NPCS[id] then return true end
+    if C_Map and type(C_Map.GetBestMapForUnit) == "function" then
+        local ok, mapID = pcall(C_Map.GetBestMapForUnit, "player")
+        if ok and type(mapID) == "number" and not (type(issecretvalue) == "function" and issecretvalue(mapID))
+            and NEUTRAL_AH_MAPS[mapID] then
+            return true
+        end
+    end
+    return false
+end
+function ns.NeutralMarket()
+    local realm = type(ns.realm) == "string" and ns.realm or ""
+    if realm == "" and type(ns.market) == "string" then
+        realm = ns.market:match("^(.-):[^:]+$") or ""
+    end
+    return realm .. ":Neutral"
+end
+function ns.IsNeutralAuction()
+    if not (ns.state and ns.state.auction) then return false end
+    if ns.state.neutralAuction then return true end
+    if ns.DetectNeutralAuction() then
+        ns.state.neutralAuction = true
+        return true
+    end
+    return false
+end
+function ns.ActiveMarket()
+    if ns.IsNeutralAuction() then return ns.NeutralMarket() end
+    return ns.market
+end
+function ns.NeutralPrice(id)
+    local key = ns.NeutralMarket()
+    local market = key and ns.db and ns.db.markets and ns.db.markets[key]
+    return market and market.items and market.items[id] or nil
+end
+
 function ns.Print(message)
     if DEFAULT_CHAT_FRAME then DEFAULT_CHAT_FRAME:AddMessage("|cff72dbbeBayzUI Bags|r " .. tostring(message)) end
 end
@@ -220,7 +280,11 @@ function ns.MoneyShort(value, size)
 end
 
 function ns.Refresh(bagChange)
-    if ns.rendering then ns.viewDirty = true; return end
+    if ns.rendering then
+        ns.viewDirty = true
+        if ns.WakeEvents then ns.WakeEvents() end
+        return
+    end
     if ns.window and ns.window:IsShown() then
         ns.rendering = true
         local ok, err = pcall(ns.Render, bagChange)
@@ -231,4 +295,5 @@ end
 
 function ns.Dirty()
     ns.dirty = true
+    if ns.WakeEvents then ns.WakeEvents() end
 end

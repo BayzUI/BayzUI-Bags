@@ -15,11 +15,39 @@ end
 local offset = 0
 local run
 local SCAN_AT = 0
+local sortKey, sortAsc = "name", true
+local pickedSellKey
 
 local function secret(v) return issecretvalue and issecretvalue(v) end
 local function num(v) if secret(v) then return nil end return tonumber(v) end
 local function now() return GetTime() end
 local function txt(key, ...) if select("#", ...) > 0 then return string.format(ns.Text(key), ...) end return ns.Text(key) end
+
+local function itemGroupKey(it)
+    local id = it and num(it.id)
+    if not id then return nil end
+    local link = it.link
+    if type(link) == "string" and not secret(link) then
+        local ench, g1, g2, g3, g4, suffix = link:match("item:%d+:(%d*):(%d*):(%d*):(%d*):(%d*):([%-]?%d*)")
+        local e = tonumber(ench) or 0
+        local a = tonumber(g1) or 0
+        local b = tonumber(g2) or 0
+        local c = tonumber(g3) or 0
+        local d = tonumber(g4) or 0
+        local s = tonumber(suffix) or 0
+        if e ~= 0 or a ~= 0 or b ~= 0 or c ~= 0 or d ~= 0 or s ~= 0 then
+            return id .. ":" .. e .. ":" .. a .. ":" .. b .. ":" .. c .. ":" .. d .. ":" .. s
+        end
+    end
+    return id
+end
+S.ItemGroupKey = itemGroupKey
+
+local function matchesEntry(it, id, key)
+    if not it or it.id ~= id then return false end
+    if key == nil then return true end
+    return itemGroupKey(it) == key
+end
 
 local function bagList()
     local bags = { 0, 1, 2, 3, 4 }
@@ -42,12 +70,12 @@ local function itemName(id, link)
     return knownName(id, link) or ("#" .. tostring(id))
 end
 
-local function bagCount(id)
+local function bagCount(id, key)
     local total = 0
     for _, bag in ipairs(bagList()) do
         for slot = 1, API.Slots(bag) do
             local it = API.Item(bag, slot)
-            if it and it.id == id then total = total + (it.count or 1) end
+            if matchesEntry(it, id, key) then total = total + (it.count or 1) end
         end
     end
     return total
@@ -80,12 +108,12 @@ end
 
 local refused = {}
 
-local function pickStack(id)
+local function pickStack(id, key)
     local plainStack, reagentStack, busy
     for _, b in ipairs(bagList()) do
         for s = 1, API.Slots(b) do
             local x = API.Item(b, s)
-            if x and x.id == id then
+            if matchesEntry(x, id, key) then
                 if x.locked then
                     busy = true
                 elseif sellValid(b, s) then
@@ -138,8 +166,8 @@ end
 
 local RECENT_SECONDS = 7 * 86400
 local function recentAverage(id)
-    local price = ns.Price and ns.Price(id)
-    local unit = type(price) == "table" and tonumber(price.unit)
+    local price = ns.Price and ns.Price(id, true)
+    local unit = type(price) == "table" and price.community ~= true and tonumber(price.unit)
     if unit and unit > 0 and (not price.time or time() - price.time <= RECENT_SECONDS) then return unit end
 
     local H = ns.History
@@ -149,12 +177,47 @@ local function recentAverage(id)
     return nil
 end
 
+local function sortItems()
+    table.sort(items, function(x, y)
+        if sortKey == "count" then
+            if x.count ~= y.count then
+                if sortAsc then return x.count < y.count else return x.count > y.count end
+            end
+        elseif sortKey == "price" then
+            local xp, yp = x.unitPrice or 0, y.unitPrice or 0
+            local xHas, yHas = xp > 0, yp > 0
+            if xHas ~= yHas then return xHas end
+            if xp ~= yp then
+                if sortAsc then return xp < yp else return xp > yp end
+            end
+        end
+        if x.name ~= y.name then
+            if sortKey == "name" and not sortAsc then return x.name > y.name end
+            return x.name < y.name
+        end
+        return (x.bag * 100 + x.slot) < (y.bag * 100 + y.slot)
+    end)
+end
+
+local function hideVendorOn()
+    return ns.cfg and ns.cfg.ahSellHideVendor == true or false
+end
+
+local function visibleList()
+    if not hideVendorOn() then return items end
+    local out = {}
+    for _, r in ipairs(items) do
+        if not r.vendorBetter then out[#out + 1] = r end
+    end
+    return out
+end
+
 function S.Scan()
     loadChecked()
     wipe(items)
     local a = C_AuctionHouse
     if not (a and ItemLocation and C_Item and C_Item.DoesItemExist) then return end
-    local byCommodity = {}
+    local byGroup = {}
     for _, bag in ipairs(bagList()) do
         for slot = 1, API.Slots(bag) do
             local it = API.Item(bag, slot)
@@ -177,28 +240,26 @@ function S.Scan()
                 end
                 if valid then
                     local commodity = T.IsCommodity(loc)
-                    local row = commodity and byCommodity[it.id]
+                    local gKey = itemGroupKey(it) or it.id
+                    local row = byGroup[gKey]
                     if row then
                         row.count = row.count + (it.count or 1)
+                        row.stacks = (row.stacks or 1) + 1
                     else
                         local name = knownName(it.id, it.link)
-                        row = { id = it.id, bag = bag, slot = slot, link = it.link, icon = it.icon, quality = quality,
-                            count = it.count or 1, commodity = commodity, name = name or ("#" .. tostring(it.id)),
-                            nameMissing = name == nil }
-
                         local vendor, avg = vendorPrice(it.id), recentAverage(it.id)
-                        row.vendorBetter = vendor > 0 and avg ~= nil and avg < vendor * 1.15
-                        if commodity then byCommodity[it.id] = row end
+                        row = { id = it.id, key = gKey, bag = bag, slot = slot, link = it.link, icon = it.icon, quality = quality,
+                            count = it.count or 1, stacks = 1, commodity = commodity, name = name or ("#" .. tostring(it.id)),
+                            nameMissing = name == nil, unitPrice = avg or 0, vendor = vendor,
+                            vendorBetter = vendor > 0 and avg ~= nil and avg < vendor * 1.15 }
+                        byGroup[gKey] = row
                         items[#items + 1] = row
                     end
                 end
             end
         end
     end
-    table.sort(items, function(x, y)
-        if x.name ~= y.name then return x.name < y.name end
-        return (x.bag * 100 + x.slot) < (y.bag * 100 + y.slot)
-    end)
+    sortItems()
     SCAN_AT = now()
 end
 
@@ -211,19 +272,21 @@ function S.FillNames()
             if name then r.name, r.nameMissing, changed = name, nil, true end
         end
     end
-    if changed and not run then
-        table.sort(items, function(x, y)
-            if x.name ~= y.name then return x.name < y.name end
-            return (x.bag * 100 + x.slot) < (y.bag * 100 + y.slot)
-        end)
-    end
+    if changed and not run then sortItems() end
     return changed
 end
 
-local function checkedCount()
-    local n = 0
-    for _, r in ipairs(items) do if checked[r.id] then n = n + 1 end end
-    return n
+local function checkedStats(list)
+    local kinds, units, copper = 0, 0, 0
+    for _, r in ipairs(list or items) do
+        if checked[r.key] then
+            kinds = kinds + 1
+            units = units + (r.count or 1)
+            local avg = recentAverage(r.id)
+            if avg and avg > 0 then copper = copper + avg * (r.count or 1) end
+        end
+    end
+    return kinds, units, copper
 end
 
 local function setStatus(text)
@@ -236,7 +299,7 @@ local function maxQuantity(id)
 end
 
 local function wholeQuantity(cur)
-    if bagCount(cur.id) <= 1 or not C_Timer then return end
+    if bagCount(cur.id, cur.key) <= 1 or not C_Timer then return end
     local function fill()
         if run and run.current == cur then maxQuantity(cur.id) end
     end
@@ -247,7 +310,7 @@ end
 local MOVE_WAIT_TRIES = 8
 local loadNext
 local function loadInto(cur)
-    local bag, slot, move, busy = pickStack(cur.id)
+    local bag, slot, move, busy = pickStack(cur.id, cur.key)
     if bag and not move then
         if T.Sell(bag, slot, true) and frameHolds(cur.id) then
             cur.moving, cur.loadedAt = nil, now()
@@ -284,8 +347,10 @@ local function loadInto(cur)
     return false
 end
 
+local syncTick
 local function finish(message)
     run = nil
+    if syncTick then syncTick() end
     S.Scan()
     S.Render()
     setStatus(message)
@@ -297,7 +362,7 @@ loadNext = function()
     while run.index < #run.queue do
         run.index = run.index + 1
         local r = run.queue[run.index]
-        local cur = { id = r.id, name = r.name, before = bagCount(r.id), loadedAt = now() }
+        local cur = { id = r.id, key = r.key, name = r.name, before = bagCount(r.id, r.key), loadedAt = now() }
         run.current = cur
         if loadInto(cur) then S.Render(); return end
         run.current = nil
@@ -308,14 +373,14 @@ end
 local AGAIN_MAX, BAG_WAIT_TRIES = 20, 6
 local function afterPost(cur, tries)
     if not run or run.current then return end
-    local left = bagCount(cur.id)
+    local left = bagCount(cur.id, cur.key)
 
     if left >= cur.before and (tries or 0) < BAG_WAIT_TRIES and C_Timer then
         C_Timer.After(.5, function() afterPost(cur, (tries or 0) + 1) end)
         return
     end
     if left > 0 and left < cur.before and (cur.again or 0) < AGAIN_MAX then
-        local nextCur = { id = cur.id, name = cur.name, before = left, loadedAt = now(), again = (cur.again or 0) + 1 }
+        local nextCur = { id = cur.id, key = cur.key, name = cur.name, before = left, loadedAt = now(), again = (cur.again or 0) + 1 }
         run.current = nextCur
         if loadInto(nextCur) then S.Render(); return end
         run.current = nil
@@ -334,9 +399,10 @@ end
 function S.Start()
     if not T.IsOpen() then ns.Print(ns.Text("ahNeedOpen")); return end
     local queue = {}
-    for _, r in ipairs(items) do if checked[r.id] then queue[#queue + 1] = r end end
+    for _, r in ipairs(visibleList()) do if checked[r.key] then queue[#queue + 1] = r end end
     if #queue == 0 then return end
     run = { queue = queue, index = 0 }
+    if syncTick then syncTick() end
     loadNext()
 end
 
@@ -451,34 +517,46 @@ local function rowButton(i)
     local b = F.rows[i]
     if b then return b end
     local UI = ns.UI
-    b = UI.Button(F, "", 276, function(self)
-        local r = items[self.index]
+    b = UI.Button(F, "", 310, function(self, mouse)
+        local r = self.rowData
         if not r then return end
-
-        if not self.tick:IsMouseOver(2, -2, -2, 2) then
-            if S.ShowPricesFor then S.ShowPricesFor(r.id) end
+        if mouse == "RightButton" then
+            GameTooltip:Hide()
+            if T.SearchItemID then T.SearchItemID(r.id) end
             return
         end
-        if run then return end
-        checked[r.id] = not checked[r.id] or nil
+        local toggleCheck = self.tick:IsMouseOver(3, -3, -3, 3) or (IsShiftKeyDown and IsShiftKeyDown())
+        if toggleCheck then
+            if run then return end
+            checked[r.key] = not checked[r.key] or nil
+            S.Render()
+            return
+        end
+        pickedSellKey = r.key
+        if S.SelectPriceItem then S.SelectPriceItem(r.id) end
         S.Render()
     end)
+    b:RegisterForClicks("LeftButtonUp", "RightButtonUp")
     b:SetHeight(ROW_H - 2); b.text:Hide()
     b.tick = UI.Tick(b, 14); b.tick:SetPoint("LEFT", 6, 0)
     UI.FlatRow(b)
     b.icon2 = b:CreateTexture(nil, "ARTWORK"); b.icon2:SetSize(16, 16); b.icon2:SetPoint("LEFT", 24, 0); b.icon2:SetTexCoord(.07, .93, .07, .93)
-    b.left = UI.Label(b, "", 11); b.left:SetPoint("LEFT", 44, 0); b.left:SetWidth(120); if b.left.SetWordWrap then b.left:SetWordWrap(false) end
-    b.mid = UI.Label(b, "", 10); b.mid:SetPoint("LEFT", 160, 0); b.mid:SetWidth(36); b.mid:SetJustifyH("RIGHT")
+    b.left = UI.Label(b, "", 11); b.left:SetPoint("LEFT", 44, 0); b.left:SetWidth(134); if b.left.SetWordWrap then b.left:SetWordWrap(false) end
+    b.mid = UI.Label(b, "", 10); b.mid:SetPoint("LEFT", 180, 0); b.mid:SetWidth(46); b.mid:SetJustifyH("RIGHT")
     b.mid:SetTextColor(unpack(UI.Theme.muted))
     b.right = UI.Label(b, "", 10); b.right:SetPoint("RIGHT", -8, 0); b.right:SetWidth(76); b.right:SetJustifyH("RIGHT")
     b.right:SetTextColor(1, .88, .55, 1)
     b:HookScript("OnEnter", function(self)
-        local r = items[self.index]
+        local r = self.rowData
         if not r then return end
         GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
         if ns.HoldTooltipTag then ns.HoldTooltipTag(GameTooltip) end
         if r.link then GameTooltip:SetHyperlink(r.link) else GameTooltip:SetItemByID(r.id) end
+        if (r.stacks or 1) > 1 then
+            GameTooltip:AddLine(txt("sellListStacksTip", r.count, r.stacks), .72, .85, .94)
+        end
         if r.vendorBetter then GameTooltip:AddLine(ns.Text("sellListVendorTip"), .91, .64, .29, true) end
+        GameTooltip:AddLine(ns.Text("sellListRowHint"), .65, .72, .78, true)
         if ns.NoteTooltipLines then ns.NoteTooltipLines(GameTooltip) end
         if ns.ReleaseTooltipTag then ns.ReleaseTooltipTag(GameTooltip) end
         GameTooltip:Show()
@@ -496,23 +574,43 @@ local function visibleRows()
         F.footLine:ClearAllPoints()
         F.footLine:SetPoint("BOTTOMLEFT", 12, footer); F.footLine:SetPoint("BOTTOMRIGHT", -12, footer)
     end
-    return math.max(1, math.floor((F:GetHeight() - footer - 70) / ROW_H))
+    return math.max(1, math.floor((F:GetHeight() - footer - 66) / ROW_H))
 end
 
 local function recentPrice(r)
     local avg = recentAverage(r.id)
+    r.unitPrice = avg or 0
     if r.vendorBetter then return "|cffe8a24a" .. ns.Text("sellListVendor") .. "|r" end
     return avg and ns.MoneyShort(avg) or "|cff6f7f8a-|r"
+end
+
+local function syncSortHeaders()
+    if not F or not F.sortCols then return end
+    local UI = ns.UI
+    local arrow = sortAsc and " |cffffd166▲|r" or " |cffffd166▼|r"
+    for _, col in ipairs(F.sortCols) do
+        local label = col.key == "name" and ns.T("name") or (col.key == "count" and ns.Text("buyQty") or ns.Text("sellListPrice"))
+        local active = sortKey == col.key
+        col.label:SetText(label .. (active and arrow or ""))
+        col.label:SetTextColor(unpack(active and UI.Theme.accent or UI.Theme.muted))
+    end
 end
 
 function S.Render()
     if not (F and F:IsShown()) then return end
     local UI = ns.UI
+    local list = visibleList()
     F.all.text:SetText(ns.Text("sellListAll"))
     F.none.text:SetText(ns.Text("sellListNone"))
-    F.headLeft:SetText(ns.T("name"))
-    F.headMid:SetText(ns.Text("buyQty"))
-    F.headRight:SetText(ns.Text("sellListPrice"))
+    F.hideVendor.text:SetText(ns.Text("sellListHideVendor"))
+    UI.Selected(F.hideVendor, hideVendorOn())
+    if F.viewPrice then
+        F.viewPrice.text:SetText(ns.T("prices"))
+        local hasPicked = pickedSellKey ~= nil
+        F.viewPrice:SetEnabled(hasPicked)
+        F.viewPrice:SetAlpha(hasPicked and 1 or .5)
+    end
+    syncSortHeaders()
     local cur = run and run.current
     if cur then
         local step = string.format("%d/%d · %s", run.index, #run.queue, cur.name)
@@ -520,43 +618,54 @@ function S.Render()
         local priceNote = sale and sale.itemID == cur.id and sale.summary
         local line = cur.moving and ns.Text("sellListMoving")
             or cur.note or priceNote or (priceReady() and ns.Text("sellListReady") or ns.Text("sellListWaitPrice"))
+        F.status:SetTextColor(unpack(UI.Theme.muted))
         setStatus(step .. "\n" .. line)
     end
     local count = visibleRows()
-    offset = math.max(0, math.min(offset, math.max(0, #items - count)))
+    offset = math.max(0, math.min(offset, math.max(0, #list - count)))
+    local hasBar = #list > count
+    local rowW = (F:GetWidth() or 334) - (hasBar and 31 or 24)
     for i = 1, count do
         local b = rowButton(i)
         local index = offset + i
-        local r = items[index]
+        local r = list[index]
         if r then
             b.index = index
-            b:ClearAllPoints(); b:SetPoint("TOPLEFT", 12, -60 - (i - 1) * ROW_H); b:SetWidth(F:GetWidth() - (#items > count and 31 or 24))
-            b.tick:SetChecked(checked[r.id])
+            b.rowData = r
+            b:ClearAllPoints(); b:SetPoint("TOPLEFT", 12, -58 - (i - 1) * ROW_H); b:SetWidth(rowW)
+            b.left:SetWidth(math.max(92, rowW - 178))
+            b.mid:ClearAllPoints(); b.mid:SetPoint("LEFT", rowW - 132, 0); b.mid:SetWidth(48)
+            b.right:SetWidth(76)
+            b.tick:SetChecked(checked[r.key])
             b.icon2:SetTexture(r.icon)
             local color = r.quality and ITEM_QUALITY_COLORS and ITEM_QUALITY_COLORS[r.quality]
             b.left:SetText(color and color.hex and (color.hex .. r.name .. "|r") or r.name)
-            b.mid:SetText("×" .. r.count)
+            local qtyStr = "×" .. tostring(r.count)
+            if (r.stacks or 1) > 1 then qtyStr = qtyStr .. " |cff7c93a3(" .. r.stacks .. ")|r" end
+            b.mid:SetText(qtyStr)
             b.right:SetText(recentPrice(r))
-            local current = run and run.current and run.current.id == r.id
-            UI.PaintRow(b, index, current)
-            b:SetAlpha((run and not current and not checked[r.id]) and .45 or 1)
+            local current = run and run.current and run.current.key == r.key
+            local picked = (not run) and pickedSellKey == r.key
+            UI.PaintRow(b, index, current or picked)
+            b:SetAlpha((run and not current and not checked[r.key]) and .45 or 1)
             b:Show()
         else
+            b.rowData = nil
             b:Hide()
         end
     end
     for i = count + 1, #(F.rows or {}) do F.rows[i]:Hide() end
     if F.scrollBar then
-        F.scrollBar:SetBounds(-60, (F.footer or 82) + 4, -3)
+        F.scrollBar:SetBounds(-58, (F.footer or 82) + 4, -3)
         F.scrollBar:Sync()
     end
 
-    local selected = checkedCount()
+    local selected, selUnits, selCopper = checkedStats(list)
     F.start:SetShown(not run)
     F.post:SetShown(run ~= nil)
     F.skip:SetShown(run ~= nil)
     F.stop:SetShown(run ~= nil)
-    F.all:SetEnabled(not run); F.none:SetEnabled(not run)
+    F.all:SetEnabled(not run); F.none:SetEnabled(not run); F.hideVendor:SetEnabled(not run)
     F.barBg:SetShown(run ~= nil); F.bar:SetShown(run ~= nil)
     if run then
         local width = (F.barBg:GetWidth() or 0)
@@ -569,235 +678,427 @@ function S.Render()
     else
         F.start.text:SetText(txt("sellListStart", selected))
         UI.Primary(F.start, selected > 0)
-        if #items == 0 then setStatus(ns.Text("sellListEmpty"))
-        elseif not F.status:GetText() or F.status:GetText() == "" then setStatus(ns.Text("sellListHint")) end
+        if #items == 0 then
+            F.status:SetTextColor(unpack(UI.Theme.muted))
+            setStatus(ns.Text("sellListEmpty"))
+        elseif selected > 0 then
+            F.status:SetTextColor(1, .88, .55, 1)
+            setStatus(selCopper > 0
+                and txt("sellListSummary", selected, selUnits, ns.MoneyShort(selCopper))
+                or txt("sellListSummaryNoPrice", selected, selUnits))
+        else
+            F.status:SetTextColor(unpack(UI.Theme.muted))
+            setStatus(ns.Text("sellListRowHint"))
+        end
     end
 end
 
 function S.Create(P)
     local UI = ns.UI
+    local innerW = (P:GetWidth() or 364) - 24
     F = UI.Frame("Frame", nil, P)
-    F:SetPoint("TOPLEFT", 1, -68); F:SetPoint("BOTTOMRIGHT", -1, 1)
-    UI.Surface(F)
-    if ns.Skin then ns.Skin.Window(F) end
-    F:SetFrameLevel(P:GetFrameLevel() + 10)
+    F:SetPoint("TOPLEFT", 1, -96); F:SetPoint("BOTTOMRIGHT", -1, 1)
+    F:SetFrameLevel(P:GetFrameLevel() + 5)
     F:EnableMouse(true)
 
-    F.all = UI.Button(F, "", 86, function()
-        for _, r in ipairs(items) do if not r.vendorBetter then checked[r.id] = true end end
+    F.all = UI.Button(F, "", 74, function()
+        for _, r in ipairs(visibleList()) do if not r.vendorBetter then checked[r.key] = true end end
         S.Render()
     end)
     F.all:SetPoint("TOPLEFT", 11, -6); F.all:SetHeight(22)
-    F.none = UI.Button(F, "", 86, function() for _, r in ipairs(items) do checked[r.id] = nil end; S.Render() end)
+    F.none = UI.Button(F, "", 66, function()
+        for _, r in ipairs(items) do checked[r.key] = nil end
+        S.Render()
+    end)
     F.none:SetPoint("LEFT", F.all, "RIGHT", 6, 0); F.none:SetHeight(22)
-    UI.HeadBand(F, -37)
-    F.headLeft = UI.Label(F, "", 10); F.headLeft:SetPoint("TOPLEFT", 56, -42); F.headLeft:SetTextColor(unpack(UI.Theme.muted))
-    F.headMid = UI.Label(F, "", 10); F.headMid:SetPoint("TOPLEFT", 158, -42); F.headMid:SetWidth(50); F.headMid:SetJustifyH("RIGHT")
-    F.headMid:SetTextColor(unpack(UI.Theme.muted))
-    F.headRight = UI.Label(F, "", 10); F.headRight:SetPoint("TOPRIGHT", -18, -42); F.headRight:SetJustifyH("RIGHT")
-    F.headRight:SetTextColor(unpack(UI.Theme.muted))
+    F.hideVendor = UI.Button(F, "", math.max(96, innerW - 214), function()
+        if ns.cfg then ns.cfg.ahSellHideVendor = not hideVendorOn() end
+        offset = 0
+        S.Render()
+    end)
+    F.hideVendor:SetPoint("LEFT", F.none, "RIGHT", 6, 0); F.hideVendor:SetHeight(22)
+    F.hideVendor:HookScript("OnEnter", function(self)
+        GameTooltip:SetOwner(self, "ANCHOR_TOP")
+        GameTooltip:SetText(ns.Text("sellListHideVendor"), 1, .88, .55)
+        GameTooltip:AddLine(ns.Text("sellListHideVendorTip"), .8, .85, .9, true)
+        GameTooltip:Show()
+    end)
+    F.hideVendor:HookScript("OnLeave", function() GameTooltip:Hide() end)
+
+    F.viewPrice = UI.Button(F, "", 56, function()
+        local id
+        for _, r in ipairs(items) do
+            if r.key == pickedSellKey then id = r.id; break end
+        end
+        if id then S.ShowPricesFor(id) end
+    end)
+    F.viewPrice:SetPoint("LEFT", F.hideVendor, "RIGHT", 6, 0); F.viewPrice:SetHeight(22)
+    F.viewPrice:HookScript("OnEnter", function(self)
+        GameTooltip:SetOwner(self, "ANCHOR_TOP")
+        GameTooltip:SetText(ns.T("prices"), 1, .88, .55)
+        GameTooltip:AddLine(ns.Lang("선택한 아이템의 시세 그래프를 봅니다.", "Open the price graph for the selected item."), .8, .85, .9, true)
+        GameTooltip:Show()
+    end)
+    F.viewPrice:HookScript("OnLeave", function() GameTooltip:Hide() end)
+
+    UI.HeadBand(F, -35)
+    local function makeSortCol(key, x, w, align, rightAnchor)
+        local btn = CreateFrame("Button", nil, F)
+        btn:SetHeight(20)
+        btn:SetWidth(w)
+        if rightAnchor then
+            btn:SetPoint("TOPRIGHT", -14, -35)
+        else
+            btn:SetPoint("TOPLEFT", x, -35)
+        end
+        btn.label = UI.Label(btn, "", 10)
+        btn.label:SetAllPoints()
+        btn.label:SetJustifyH(align or "LEFT")
+        btn.label:SetJustifyV("MIDDLE")
+        btn.label:SetTextColor(unpack(UI.Theme.muted))
+        btn:SetScript("OnEnter", function(self) self.label:SetTextColor(1, .90, .60, 1) end)
+        btn:SetScript("OnLeave", syncSortHeaders)
+        btn:SetScript("OnClick", function()
+            if sortKey == key then sortAsc = not sortAsc
+            else sortKey, sortAsc = key, key == "name" end
+            sortItems()
+            offset = 0
+            S.Render()
+        end)
+        return { key = key, btn = btn, label = btn.label }
+    end
+    F.sortCols = {
+        makeSortCol("name", 52, 126, "LEFT", false),
+        makeSortCol("count", 180, 56, "RIGHT", false),
+        makeSortCol("price", 0, 82, "RIGHT", true),
+    }
+    F.headLeft, F.headMid, F.headRight = F.sortCols[1].label, F.sortCols[2].label, F.sortCols[3].label
+
     F.footLine = F:CreateTexture(nil, "BORDER"); F.footLine:SetHeight(1)
     F.footLine:SetPoint("BOTTOMLEFT", 12, 82); F.footLine:SetPoint("BOTTOMRIGHT", -12, 82)
     F.footLine:SetColorTexture(UI.Theme.border[1], UI.Theme.border[2], UI.Theme.border[3], 1)
     F.barBg = F:CreateTexture(nil, "ARTWORK"); F.barBg:SetHeight(4)
-    F.barBg:SetPoint("BOTTOMLEFT", 12, 40); F.barBg:SetPoint("BOTTOMRIGHT", -12, 40)
+    F.barBg:SetPoint("BOTTOMLEFT", 12, 42); F.barBg:SetPoint("BOTTOMRIGHT", -12, 42)
     F.barBg:SetColorTexture(UI.Theme.input[1], UI.Theme.input[2], UI.Theme.input[3], 1)
     F.bar = F:CreateTexture(nil, "OVERLAY"); F.bar:SetHeight(4); F.bar:SetPoint("LEFT", F.barBg, "LEFT")
     F.bar:SetColorTexture(unpack(UI.Theme.accent))
-    F.status = UI.Label(F, "", 11); F.status:SetPoint("BOTTOMLEFT", 12, 48); F.status:SetWidth(284)
+    F.status = UI.Label(F, "", 11); F.status:SetPoint("BOTTOMLEFT", 12, 48); F.status:SetWidth(innerW)
     F.status:SetJustifyV("BOTTOM"); F.status:SetTextColor(unpack(UI.Theme.muted))
-    F.start = UI.Button(F, "", 284, function() S.Start() end)
-    F.start:SetPoint("BOTTOMLEFT", 12, 10); F.start:SetHeight(24)
-    F.post = UI.Button(F, "", 120, function() S.Post() end)
-    F.post:SetPoint("BOTTOMLEFT", 12, 10); F.post:SetHeight(24)
-    F.skip = UI.Button(F, "", 76, function() loadNext() end)
-    F.skip:SetPoint("LEFT", F.post, "RIGHT", 6, 0); F.skip:SetHeight(24)
-    F.stop = UI.Button(F, "", 76, function() S.Stop() end)
-    F.stop:SetPoint("LEFT", F.skip, "RIGHT", 6, 0); F.stop:SetHeight(24)
+    F.start = UI.Button(F, "", innerW, function() S.Start() end)
+    F.start:SetPoint("BOTTOMLEFT", 12, 10); F.start:SetHeight(26)
+    F.post = UI.Button(F, "", 136, function() S.Post() end)
+    F.post:SetPoint("BOTTOMLEFT", 12, 10); F.post:SetHeight(26)
+    F.skip = UI.Button(F, "", 82, function() loadNext() end)
+    F.skip:SetPoint("LEFT", F.post, "RIGHT", 6, 0); F.skip:SetHeight(26)
+    F.stop = UI.Button(F, "", innerW - 230, function() S.Stop() end)
+    F.stop:SetPoint("LEFT", F.skip, "RIGHT", 6, 0); F.stop:SetHeight(26)
+    if ns.Skin then ns.Skin.Button(F.stop, "red") end
     F:EnableMouseWheel(true)
     F:SetScript("OnMouseWheel", function(_, delta) offset = math.max(0, offset - delta * 3); S.Render() end)
     if ns.GamePad and ns.GamePad.AttachRowListBar then
         F.scrollBar = ns.GamePad.AttachRowListBar(F, {
-            topOffset = -60, bottomOffset = 86, rightOffset = -3, color = UI.Theme.accent,
-            getState = function() return offset, visibleRows(), #items end,
+            topOffset = -58, bottomOffset = 86, rightOffset = -3, color = UI.Theme.accent,
+            getState = function() return offset, visibleRows(), #visibleList() end,
             setOffset = function(v) offset = v; S.Render() end,
         })
     end
-    F:SetScript("OnShow", function() if not run then S.Scan() end; S.Render() end)
+    F:SetScript("OnShow", function() if not run then S.Scan() end; S.Render(); if syncTick then syncTick() end end)
+    F:SetScript("OnHide", function() if syncTick then syncTick() end end)
     F:Hide()
 
-    P.sellToggle = UI.Button(P, "", 76, function() S.Toggle() end)
-    P.sellToggle:SetPoint("TOPRIGHT", -32, -6); P.sellToggle:SetHeight(22)
-    P.sellToggle.text:SetText(ns.Text("sellListButton"))
+    P.sellPane = F
+    P.sellToggle = P.sellTab
 
     S.CreatePriceTab(P)
 end
 
-function S.CloseList()
+function S.ShowList()
+    if not F then return end
+    if not F:IsShown() then F:Show() else S.Render() end
+end
+
+function S.HideList()
     if not F or not F:IsShown() then return end
     if run then S.Stop() end
     F:Hide()
-    local P = T.GetPanel()
-    if P and P.sellToggle then ns.UI.Selected(P.sellToggle, false) end
+end
+
+function S.CloseList()
+    S.HideList()
 end
 
 function S.Toggle()
     if not F then return end
-    if F:IsShown() then S.CloseList(); return end
-    F:Show()
-    local P = T.GetPanel()
-    if P and P.sellToggle then ns.UI.Selected(P.sellToggle, true) end
+    if T.SetView and T.View then
+        T.SetView(T.View() == "sell" and "browse" or "sell")
+        return
+    end
+    if F:IsShown() then S.HideList() else S.ShowList() end
 end
 
 local PF
 local pickedID
 local lastBuyID
+local recentPriceIDs = {}
+
+local function pushRecentPriceID(id)
+    id = num(id)
+    if not id or id <= 0 then return end
+    for i = #recentPriceIDs, 1, -1 do
+        if recentPriceIDs[i] == id then table.remove(recentPriceIDs, i) end
+    end
+    table.insert(recentPriceIDs, 1, id)
+    while #recentPriceIDs > 4 do table.remove(recentPriceIDs) end
+end
+
+local function positionPriceTab()
+    -- Embedded inside BayzUIBagsAuctionPanel ([시세] tab); no external floating frame to position.
+end
+S.PositionPriceTab = positionPriceTab
+
+local function activePriceID()
+    return pickedID or (T.CurrentItemID and T.CurrentItemID()) or recentPriceIDs[1]
+end
+
+local function itemOwnedTotal(id)
+    if not id then return 0 end
+    if C_Item and C_Item.GetItemCount then
+        local ok, n = pcall(C_Item.GetItemCount, id, true)
+        if ok and num(n) then return num(n) end
+    elseif GetItemCount then
+        local ok, n = pcall(GetItemCount, id, true)
+        if ok and num(n) then return num(n) end
+    end
+    return bagCount(id)
+end
 
 local function drawPriceTab()
     if not (PF and PF:IsShown()) then return end
-    local id = pickedID or (T.CurrentItemID and T.CurrentItemID())
+    local UI = ns.UI
+    local id = activePriceID()
+    if id then pushRecentPriceID(id) end
+
+    local chipCount = math.min(4, #recentPriceIDs)
+    local innerW = (PF:GetWidth() or 362) - 22
+    if PF.recentBtns then
+        if chipCount > 0 then
+            local gap = 4
+            local chipW = math.floor((innerW - gap * (chipCount - 1)) / chipCount)
+            for i = 1, 4 do
+                local btn = PF.recentBtns[i]
+                local rid = recentPriceIDs[i]
+                if rid then
+                    btn.itemID = rid
+                    btn:ClearAllPoints()
+                    btn:SetPoint("TOPLEFT", 11 + (i - 1) * (chipW + gap), -8)
+                    btn:SetWidth(chipW)
+                    btn.text:SetWidth(math.max(24, chipW - 8))
+                    btn.text:SetText(itemName(rid))
+                    UI.Selected(btn, rid == id)
+                    btn:Show()
+                else
+                    btn.itemID = nil
+                    btn:Hide()
+                end
+            end
+        else
+            for _, btn in ipairs(PF.recentBtns) do btn.itemID = nil; btn:Hide() end
+        end
+    end
+
+    local graphTop = chipCount > 0 and -34 or -10
+    PF.graph:ClearAllPoints()
+    PF.graph:SetPoint("TOPLEFT", 11, graphTop)
+    PF.graph:SetPoint("TOPRIGHT", -11, graphTop)
     PF.graph:SetShown(id ~= nil)
     PF.hint:SetShown(id == nil)
+    if PF.infoCard then
+        PF.infoCard:ClearAllPoints()
+        PF.infoCard:SetPoint("TOPLEFT", PF.graph, "BOTTOMLEFT", 0, -6)
+        PF.infoCard:SetPoint("TOPRIGHT", PF.graph, "BOTTOMRIGHT", 0, -6)
+        PF.infoCard:SetShown(id ~= nil)
+    end
+    if PF.buySearchBtn then
+        if UI.Primary then UI.Primary(PF.buySearchBtn, id ~= nil)
+        else PF.buySearchBtn:SetEnabled(id ~= nil) end
+        PF.buySearchBtn.text:SetText(ns.Text("graphSearchBuy"))
+    end
+    if PF.addCartBtn then
+        PF.addCartBtn:SetEnabled(id ~= nil)
+        PF.addCartBtn:SetAlpha(id ~= nil and 1 or .55)
+        PF.addCartBtn.text:SetText(ns.Text("graphAddCart"))
+    end
     if not id then
         PF.hint:SetText(ns.Lang("구매 창이나 판매 목록에서 아이템을 고르면 그 아이템의 시세 그래프가 나옵니다.",
             "Pick an item in the buy panel or the sell list to see its price graph here."))
-        PF.recent:SetText("")
         return
     end
     ns.PriceGraph.Draw(PF.graph, id)
 
+    if PF.infoCard then
+        local owned = itemOwnedTotal(id)
+        local vendor = num((select(11, API.Info(id)))) or 0
+        local quote = ns.Price and ns.Price(id)
+        local curUnit = type(quote) == "table" and num(quote.unit) or nil
+        local curQty = type(quote) == "table" and num(quote.qty) or nil
+        local avg = recentAverage(id)
+        local line1 = ns.Lang("내 보유: ", "Owned: ") .. "|cffffffff" .. tostring(owned) .. ns.Lang("개", "") .. "|r"
+        if vendor > 0 then
+            line1 = line1 .. "  ·  " .. ns.Lang("상점가: ", "Vendor: ") .. ns.MoneyShort(vendor)
+        end
+        PF.infoLine1:SetText(line1)
+        local parts = {}
+        if curUnit and curUnit > 0 then
+            parts[#parts + 1] = ns.Lang("최근 ", "Last ") .. ns.MoneyShort(curUnit)
+        end
+        if avg and avg > 0 then
+            parts[#parts + 1] = ns.Lang("7일 평균 ", "7d avg ") .. ns.MoneyShort(avg)
+        end
+        if curQty and curQty > 0 then
+            parts[#parts + 1] = ns.Lang("매물 ", "Qty ") .. tostring(curQty)
+        end
+        PF.infoLine2:SetText(#parts > 0 and table.concat(parts, "  ·  ") or ns.Lang("저장된 경매 시세가 아직 없습니다.", "No saved auction price yet."))
+    end
+
     if PF.graph.retries and PF.graph.retries > 0 and PF.graph.retries <= 5 then
         C_Timer.After(0, drawPriceTab)
     end
-    local price = recentAverage(id)
-    PF.recent:SetText(price and (ns.Text("sellListPrice") .. ": " .. ns.Money(price)) or "")
 end
 S.DrawPriceTab = drawPriceTab
 
-local function openPriceTab()
+function S.ShowPricePane()
     if not PF then return end
-    PF:Show()
-    local P = T.GetPanel()
-    if P and P.priceToggle then ns.UI.Selected(P.priceToggle, true) end
-    C_Timer.After(0, drawPriceTab)
+    if not PF:IsShown() then PF:Show() end
+    drawPriceTab()
+end
+
+function S.HidePricePane()
+    if PF and PF:IsShown() then PF:Hide() end
+end
+
+function S.SelectPriceItem(id)
+    id = num(id)
+    if not id then return end
+    pickedID = id
+    pushRecentPriceID(id)
+    if PF and PF:IsShown() then drawPriceTab() end
 end
 
 function S.HidePriceTab()
-    if not PF then return end
-    PF:Hide()
-    if ns.cfg then ns.cfg.ahPriceTab = false end
-    local P = T.GetPanel()
-    if P and P.priceToggle then ns.UI.Selected(P.priceToggle, false) end
+    if T.View and T.View() == "prices" and T.SetView then
+        T.SetView("browse")
+        return
+    end
+    S.HidePricePane()
 end
 
 function S.TogglePriceTab()
-    if not PF then return end
-    if PF:IsShown() then
-        S.HidePriceTab()
+    if T.View and T.SetView then
+        T.SetView(T.View() == "prices" and "browse" or "prices")
         return
     end
-    if ns.cfg then ns.cfg.ahPriceTab = true end
-    openPriceTab()
+    if PF and PF:IsShown() then S.HidePricePane() else S.ShowPricePane() end
 end
 
 function S.ShowPricesFor(id)
-    if not PF then return end
-    pickedID = tonumber(id)
-    if not PF:IsShown() then
-        PF:Show()
-        local P = T.GetPanel()
-        if P and P.priceToggle then ns.UI.Selected(P.priceToggle, true) end
+    pickedID = num(id)
+    if pickedID then pushRecentPriceID(pickedID) end
+    if T.SetView then
+        T.SetView("prices")
+        return
     end
-    C_Timer.After(0, drawPriceTab)
+    S.ShowPricePane()
 end
 
 function S.CreatePriceTab(P)
     local UI = ns.UI
-    PF = UI.Frame("Frame", nil, P)
-    PF:SetSize(340, ns.PriceGraph.HEIGHT + 46)
-    PF:SetPoint("TOPLEFT", P, "TOPRIGHT", 4, 0)
-    UI.Surface(PF)
-    if ns.Skin then ns.Skin.Window(PF) end
-    PF:SetFrameLevel(P:GetFrameLevel() + 10)
+    local innerW = (P:GetWidth() or 364) - 24
+    PF = UI.Frame("Frame", "BayzUIBagsPricePanel", P)
+    PF:SetPoint("TOPLEFT", 1, -96)
+    PF:SetPoint("BOTTOMRIGHT", -1, 1)
     PF:EnableMouse(true)
-    PF.graph = ns.PriceGraph.Create(PF)
-    PF.graph:SetPoint("TOPLEFT", 6, -8); PF.graph:SetPoint("TOPRIGHT", -6, -8)
+    PF:SetFrameLevel(P:GetFrameLevel() + 5)
 
-    PF.graph.close:SetScript("OnClick", function() S.HidePriceTab() end)
-    PF.recent = UI.Label(PF, "", 12); PF.recent:SetPoint("TOPLEFT", PF.graph, "BOTTOMLEFT", 6, -10)
-    PF.hint = UI.Label(PF, "", 11); PF.hint:SetPoint("TOPLEFT", 14, -16); PF.hint:SetWidth(280)
+    PF.recentBtns = {}
+    for i = 1, 4 do
+        local rb = UI.Button(PF, "", 80, function(self)
+            if not self.itemID then return end
+            pickedID = self.itemID
+            drawPriceTab()
+        end)
+        rb:SetHeight(20)
+        if UI.ApplyFont then UI.ApplyFont(rb.text, "none", 10) end
+        if rb.text.SetWordWrap then rb.text:SetWordWrap(false) end
+        rb:HookScript("OnEnter", function(self)
+            if not self.itemID then return end
+            GameTooltip:SetOwner(self, "ANCHOR_TOP")
+            GameTooltip:SetItemByID(self.itemID)
+            GameTooltip:Show()
+        end)
+        rb:HookScript("OnLeave", function() GameTooltip:Hide() end)
+        rb:Hide()
+        PF.recentBtns[i] = rb
+    end
+
+    PF.graph = ns.PriceGraph.Create(PF)
+    PF.graph:SetPoint("TOPLEFT", 11, -34); PF.graph:SetPoint("TOPRIGHT", -11, -34)
+    if PF.graph.SetEmbedded then PF.graph:SetEmbedded(true)
+    elseif PF.graph.close then PF.graph.close:Hide() end
+
+    local card = UI.Frame("Frame", nil, PF)
+    card:SetHeight(44)
+    UI.Surface(card, .08, .115, .148, .92)
+    PF.infoLine1 = UI.Label(card, "", 11)
+    PF.infoLine1:SetPoint("TOPLEFT", 10, -7); PF.infoLine1:SetPoint("TOPRIGHT", -10, -7)
+    PF.infoLine1:SetTextColor(.82, .88, .94)
+    if PF.infoLine1.SetWordWrap then PF.infoLine1:SetWordWrap(false) end
+    PF.infoLine2 = UI.Label(card, "", 10)
+    PF.infoLine2:SetPoint("BOTTOMLEFT", 10, 7); PF.infoLine2:SetPoint("BOTTOMRIGHT", -10, 7)
+    PF.infoLine2:SetTextColor(1, .88, .55)
+    if PF.infoLine2.SetWordWrap then PF.infoLine2:SetWordWrap(false) end
+    card:Hide()
+    PF.infoCard = card
+
+    PF.hint = UI.Label(PF, "", 11); PF.hint:SetPoint("TOPLEFT", 16, -42); PF.hint:SetWidth(innerW - 8)
     PF.hint:SetTextColor(unpack(UI.Theme.muted))
 
-    local RETRY = function() return ns.Lang("갱신되지 않았습니다. 잠시 후 다시 시도해 주세요.",
-        "Prices were not refreshed. Please try again in a moment.") end
-    PF:SetHeight(ns.PriceGraph.HEIGHT + 62)
-    PF.status = UI.Label(PF, "", 11); PF.status:SetPoint("BOTTOMLEFT", 12, 36); PF.status:SetWidth(316)
+    PF.status = UI.Label(PF, "", 10); PF.status:SetPoint("BOTTOMLEFT", 12, 42); PF.status:SetWidth(innerW)
     PF.status:SetTextColor(1, .82, .4, 1)
-    PF.recent:ClearAllPoints(); PF.recent:SetPoint("BOTTOMLEFT", 12, 12)
+    if PF.status.SetWordWrap then PF.status:SetWordWrap(false) end
+
+    local btnW = math.floor((innerW - 8) / 2)
+    PF.buySearchBtn = UI.Button(PF, "", btnW, function()
+        local id = activePriceID()
+        if id and T.SearchItemID then T.SearchItemID(id) end
+    end)
+    PF.buySearchBtn:SetPoint("BOTTOMLEFT", 11, 10); PF.buySearchBtn:SetHeight(26)
+
+    PF.addCartBtn = UI.Button(PF, "", innerW - btnW - 8, function()
+        local id = activePriceID()
+        if not id or not ns.AuctionCart then return end
+        local key = { itemID = id, itemLevel = 0, itemSuffix = 0, battlePetSpeciesID = 0 }
+        local price = recentAverage(id)
+        local entry = ns.AuctionCart.Save(key, itemName(id), 1, price)
+        if entry then
+            PF.status:SetText(txt("cartSaved", entry.name or itemName(id), entry.quantity))
+            if T.RenderPanel then T.RenderPanel() end
+        end
+    end)
+    PF.addCartBtn:SetPoint("BOTTOMRIGHT", -11, 10); PF.addCartBtn:SetHeight(26)
     PF:Hide()
 
-    P.sellToggle:SetWidth(64); P.sellToggle.text:SetWidth(56)
-    P.priceToggle = UI.Button(P, "", 40, function() S.TogglePriceTab() end)
-    P.priceToggle:SetPoint("RIGHT", P.sellToggle, "LEFT", -4, 0); P.priceToggle:SetHeight(22)
-    P.priceToggle.text:SetText(ns.T("prices"))
-
-    do
-        local w = math.ceil((P.priceToggle.text:GetStringWidth() or 0) + 14)
-        if w > 40 then P.priceToggle:SetWidth(w); P.priceToggle.text:SetWidth(w - 8) end
-    end
-    P.refreshPrices = UI.Button(P, "", 62, function()
-        local AH = ns.Auction
-        if not (AH and AH.Start) or AH.job then return end
-
-        if not PF:IsShown() then openPriceTab() end
-        PF.status:SetText("")
-        local shared = AH.TooltipActive and AH.TooltipActive()
-        AH.Start("full")
-        if shared then
-
-            PF.status:SetText(ns.Lang("공유된 시세를 다시 불러왔습니다.", "Shared prices reloaded."))
-            drawPriceTab()
-        elseif not AH.job then
-            PF.status:SetText(RETRY())
-        end
-    end)
-    P.refreshPrices:SetPoint("RIGHT", P.priceToggle, "LEFT", -4, 0); P.refreshPrices:SetHeight(22)
-
-    local function sharedPrices() return ns.Auction and ns.Auction.TooltipActive and ns.Auction.TooltipActive() end
-    P.refreshPrices:SetShown(not sharedPrices())
-    P:HookScript("OnShow", function() P.refreshPrices:SetShown(not sharedPrices()) end)
-    local REFRESH_TEXT = function() return ns.Lang("시세 갱신", "Refresh") end
-    P.refreshPrices.text:SetText(REFRESH_TEXT())
-
-    local wasScanning, elapsed = false, 0
-    P.refreshPrices:SetScript("OnUpdate", function(self, dt)
-        elapsed = elapsed + dt
-        if elapsed < 1 then return end
-        elapsed = 0
-        local AH = ns.Auction
-        local scanning = AH and AH.job ~= nil
-        self.text:SetText(scanning and ns.Lang("수집 중…", "Scanning…") or REFRESH_TEXT())
-        if scanning or wasScanning then drawPriceTab() end
-        if wasScanning and not scanning then
-
-            local timedOut = AH.status and AH.status == ns.Text("timeout")
-            PF.status:SetText(timedOut and RETRY() or ns.Lang("시세를 갱신했습니다.", "Prices refreshed."))
-        end
-        wasScanning = scanning
-    end)
-
-    local function openWithPanel()
-        if not (ns.cfg and ns.cfg.ahPriceTab == false) then openPriceTab() end
-    end
-    P:HookScript("OnShow", openWithPanel)
-    if P:IsShown() then openWithPanel() end
+    P.pricePane = PF
+    P.priceToggle = P.priceTab
 end
 
 local render = T.RenderPanel
 T.RenderPanel = function(...)
     render(...)
     local buyID = T.CurrentItemID and T.CurrentItemID()
-    if buyID and buyID ~= lastBuyID then pickedID = nil end
+    if buyID then
+        pushRecentPriceID(buyID)
+        if buyID ~= lastBuyID then pickedID = nil end
+    end
     lastBuyID = buyID
     if PF and PF:IsShown() then drawPriceTab() end
 end
@@ -806,10 +1107,11 @@ local create = T.CreatePanel
 T.CreatePanel = function(...)
     create(...)
     local P = T.GetPanel()
-    if P and not P.sellToggle then S.Create(P) end
+    if P and not P.sellPane then S.Create(P) end
 end
 
 local events = CreateFrame("Frame")
+events:Hide()
 
 local POST_REPLIES = { "UI_ERROR_MESSAGE", "AUCTION_HOUSE_POST_WARNING", "AUCTION_HOUSE_POST_ERROR",
     "AUCTION_HOUSE_SHOW_ERROR", "AUCTION_HOUSE_SHOW_NOTIFICATION", "AUCTION_HOUSE_SHOW_FORMATTED_NOTIFICATION",
@@ -852,9 +1154,9 @@ events:SetScript("OnEvent", function(_, event, a1, a2)
         S.Render()
     elseif event == "AUCTION_HOUSE_CLOSED" then
         run = nil
+        if syncTick then syncTick() end
         if F then F:Hide() end
-        local P = T.GetPanel()
-        if P and P.sellToggle then ns.UI.Selected(P.sellToggle, false) end
+        if PF then PF:Hide() end
     elseif event == "GET_ITEM_INFO_RECEIVED" or event == "ITEM_DATA_LOAD_RESULT" then
 
         if F and F:IsShown() and not namesQueued and C_Timer then
@@ -868,14 +1170,27 @@ events:SetScript("OnEvent", function(_, event, a1, a2)
         posted()
     elseif event == "BAG_UPDATE_DELAYED" then
 
-        if run and run.current and bagCount(run.current.id) < run.current.before then posted()
+        if run and run.current and bagCount(run.current.id, run.current.key) < run.current.before then posted()
         elseif not run and F and F:IsShown() and now() - SCAN_AT > .5 then S.Scan(); S.Render() end
     end
 end)
 local tick = 0
+syncTick = function()
+    if run and F and F:IsShown() then
+        if not events:IsShown() then events:Show() end
+    else
+        tick = 0
+        if events:IsShown() then events:Hide() end
+    end
+end
 events:SetScript("OnUpdate", function(_, elapsed)
+    if not (run and F and F:IsShown()) then
+        tick = 0
+        events:Hide()
+        return
+    end
     tick = tick + (elapsed or 0)
     if tick < .25 then return end
     tick = 0
-    if run and run.current and F and F:IsShown() then S.Render() end
+    if run.current then S.Render() end
 end)

@@ -174,6 +174,9 @@ local function ensureWindow()
                                 set = function(v) ns.cfg.itemSort = v; ns.Refresh(); ns.UpdateOptions() end },
                             toggleRow("labels", "아이템 용도", "Purpose labels"),
                             toggleRow("itemLevel", "장비 레벨", "Equipment levels"),
+                            toggleRow("ahProfitBadge", "경매장 고가 배지 (상점가 2배 이상)", "AH profit badge (≥ 2× vendor)",
+                                "비귀속(BoE)·거래 가능 아이템의 저장된 경매장 시세가 상점 판매가의 2배 이상이면 작은 금화 배지를 표시합니다.",
+                                "Shows a compact gold coin badge on unbound BoE and trade items whose cached auction price is at least twice the vendor sell price."),
                             toggleRow("emptySlots", "빈 가방 분류 표시", "Empty bags by type",
                                 "비어 있는 칸을 일반·재료·전문 가방별로 분류해 '빈 가방' 섹션에 따로 표시합니다.",
                                 "Shows free slots separately in a categorized Empty Bags section (general, reagent, and specialty bags)."),
@@ -304,6 +307,10 @@ local function ensureWindow()
                             toggleRow("itemLock", "아이템 잠금 사용", "Use item lock",
                                 "잠근 아이템은 회색 잡템 자동 판매, 분류 이동, 경매장 판매 도우미에서 빠집니다.",
                                 "Locked items are skipped by auto-selling junk, category moves and the auction sell helper."),
+                            toggleRow("autoLockWishlist", "위시리스트 아이템 자동 잠금", "Auto-lock wishlisted items",
+                                "위시리스트에 등록된 장비를 획득하거나 보유하면 자동으로 잠가 실수로 판매·마력 추출되는 것을 막습니다.",
+                                "Automatically locks newly looted or owned wishlisted gear so it cannot be accidentally vendored or disenchanted.",
+                                function(on) if on and ns.Locks and ns.Locks.SyncWishlist then ns.Locks.SyncWishlist(true) end end),
                         },
                     },
                     {
@@ -311,8 +318,8 @@ local function ensureWindow()
                         text = { "잠금 해제·초기화·후원", "Locks, Reset & Support" },
                         rows = {
                             { kind = "note", key = "clickHelp", lines = 3, text = {
-                                "Ctrl+Alt+클릭: 캐릭터 잠금  ·  Ctrl+Alt+우클릭: 계정 잠금\n경매장 Alt+클릭: 판매 등록  ·  Alt+우클릭: 구매 검색\n시세 탭 클릭: 그래프  ·  우클릭: 경매장 찾기",
-                                "Ctrl+Alt+Click: Lock (char)  ·  Ctrl+Alt+Right-Click: Lock (account)\nAuction Alt+Click: Sell  ·  Alt+Right-Click: Buy search\nPrice tab Click: Graph  ·  Right-Click: Search AH",
+                                "• Ctrl+Alt+클릭: 캐릭터 잠금  |  우클릭: 계정 잠금\n• 경매장 Alt+클릭: 판매 등록  |  우클릭: 구매 검색\n• 시세 탭 클릭: 그래프  |  우클릭: 경매장 찾기",
+                                "• Ctrl+Alt+Click: Lock (char)  |  Right-Click: Lock (account)\n• AH Alt+Click: Sell  |  Right-Click: Buy search\n• Price tab Click: Graph  |  Right-Click: Search AH",
                             } },
                             { kind = "action", key = "unlockAll",
                                 text = function()

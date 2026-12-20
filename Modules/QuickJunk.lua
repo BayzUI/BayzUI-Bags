@@ -7,7 +7,20 @@ ns.QuickJunk = QuickJunk
 
 local MAX_CELLS = 5
 local PROTECTED_IDS = { [6948] = true }
+local ACCENT = { 0.827, 0.580, 0.325 }
 local barFrame
+local dismissedAtFree
+local lastFreeSlots
+
+local function styleOutline(fs, size)
+    if not fs then return end
+    local look = rawget(_G, "BayzUILook")
+    if type(look) == "table" and type(look.Text) == "function" then
+        pcall(look.Text, fs, "outline", size and { height = size } or nil)
+    elseif ns.UI and type(ns.UI.ApplyFont) == "function" then
+        ns.UI.ApplyFont(fs, "outline", size)
+    end
+end
 
 local function tr(ko, en)
     if type(ns.Lang) == "function" then return ns.Lang(ko, en) end
@@ -151,8 +164,10 @@ end
 
 local function buildBar()
     if barFrame then return barFrame end
-    local f = CreateFrame("Frame", "BayzUIBagsQuickJunkBar", UIParent)
-    f:SetSize(256, 76)
+    local UI = ns.UI
+    local look = rawget(_G, "BayzUILook")
+    local f = CreateFrame("Frame", "BayzUIBagsQuickJunkBar", UIParent, BackdropTemplateMixin and "BackdropTemplate" or nil)
+    f:SetSize(256, 82)
     f:SetFrameStrata("MEDIUM")
     f:SetClampedToScreen(true)
     f:SetMovable(true)
@@ -165,35 +180,105 @@ local function buildBar()
         if ns.cfg then ns.cfg.quickJunkPoint = { p, rp, x, y } end
     end)
 
-    local bg = f:CreateTexture(nil, "BACKGROUND")
-    bg:SetAllPoints()
-    bg:SetColorTexture(0.06, 0.08, 0.13, 0.92)
-    local topRule = f:CreateTexture(nil, "BORDER")
-    topRule:SetPoint("TOPLEFT", 0, 0)
-    topRule:SetPoint("TOPRIGHT", 0, 0)
+    if UI and UI.Surface then UI.Surface(f, 0.071, 0.094, 0.122, 0.96) end
+    if ns.Skin and ns.Skin.Window then
+        pcall(ns.Skin.Window, f)
+    elseif type(look) == "table" and type(look.Panel) == "function" then
+        pcall(look.Panel, f, "window")
+        if type(look.WindowRim) == "function" then pcall(look.WindowRim, f, ACCENT) end
+    else
+        local bg = f:CreateTexture(nil, "BACKGROUND")
+        bg:SetAllPoints()
+        bg:SetColorTexture(0.06, 0.08, 0.13, 0.94)
+    end
+
+    local headBg = f:CreateTexture(nil, "BACKGROUND", nil, 1)
+    headBg:SetPoint("TOPLEFT", 1, -1)
+    headBg:SetPoint("TOPRIGHT", -1, -1)
+    headBg:SetHeight(22)
+    headBg:SetColorTexture(0.114, 0.157, 0.192, 0.92)
+    local topRule = f:CreateTexture(nil, "ARTWORK")
+    topRule:SetPoint("TOPLEFT", 1, -22)
+    topRule:SetPoint("TOPRIGHT", -1, -22)
     topRule:SetHeight(2)
-    topRule:SetColorTexture(0.85, 0.56, 0.25, 0.95)
+    topRule:SetColorTexture(ACCENT[1], ACCENT[2], ACCENT[3], 0.95)
+    if ns.Skin and ns.Skin.Header then pcall(ns.Skin.Header, f, topRule, headBg) end
+
+    local closeBtn
+    if UI and UI.CloseButton then
+        closeBtn = UI.CloseButton(f, function()
+            dismissedAtFree = lastFreeSlots or 0
+            f:Hide()
+        end)
+        closeBtn:ClearAllPoints()
+        closeBtn:SetPoint("TOPRIGHT", -4, -3)
+        closeBtn:SetSize(16, 16)
+    else
+        closeBtn = CreateFrame("Button", nil, f)
+        closeBtn:SetSize(16, 16)
+        closeBtn:SetPoint("TOPRIGHT", -4, -3)
+        closeBtn.text = closeBtn:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+        closeBtn.text:SetPoint("CENTER")
+        closeBtn.text:SetText("X")
+        closeBtn.text:SetTextColor(0.95, 0.72, 0.68)
+        closeBtn:SetScript("OnClick", function()
+            dismissedAtFree = lastFreeSlots or 0
+            f:Hide()
+        end)
+    end
+    closeBtn:HookScript("OnEnter", function(self)
+        if not GameTooltip then return end
+        GameTooltip:SetOwner(self, "ANCHOR_TOP")
+        GameTooltip:SetText(tr("잠시 숨기기", "Hide for now"), 1, 1, 1)
+        GameTooltip:AddLine(tr("가방 빈 칸이 더 줄어들면 다시 나타납니다.", "Reappears automatically if free slots drop further."), 0.72, 0.80, 0.86, true)
+        GameTooltip:Show()
+    end)
+    closeBtn:HookScript("OnLeave", function() if GameTooltip then GameTooltip:Hide() end end)
+    f.closeBtn = closeBtn
 
     f.header = f:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
     f.header:SetPoint("TOPLEFT", 8, -5)
-    f.header:SetTextColor(0.95, 0.80, 0.45)
+    f.header:SetPoint("RIGHT", closeBtn, "LEFT", -4, 0)
+    f.header:SetJustifyH("LEFT")
+    if f.header.SetWordWrap then f.header:SetWordWrap(false) end
+    f.header:SetTextColor(0.96, 0.82, 0.48)
+    styleOutline(f.header, 11)
 
     f.cells = {}
     for i = 1, MAX_CELLS do
         local btn = CreateFrame("Button", nil, f)
-        btn:SetSize(40, 48)
-        btn:SetPoint("TOPLEFT", 8 + (i - 1) * 48, -22)
+        btn:SetSize(42, 52)
+        btn:SetPoint("TOPLEFT", 8 + (i - 1) * 48, -26)
         btn:RegisterForClicks("LeftButtonUp", "MiddleButtonUp")
+
+        btn.border = btn:CreateTexture(nil, "BACKGROUND")
+        btn.border:SetSize(36, 36)
+        btn.border:SetPoint("TOP", 0, 0)
+        btn.border:SetColorTexture(0.24, 0.34, 0.42, 0.95)
+
         btn.icon = btn:CreateTexture(nil, "ARTWORK")
         btn.icon:SetSize(34, 34)
-        btn.icon:SetPoint("TOP", 0, 0)
+        btn.icon:SetPoint("CENTER", btn.border, "CENTER", 0, 0)
         btn.icon:SetTexCoord(0.07, 0.93, 0.07, 0.93)
+
+        btn.hover = btn:CreateTexture(nil, "OVERLAY")
+        btn.hover:SetAllPoints(btn.icon)
+        btn.hover:SetColorTexture(1, 0.86, 0.52, 0.24)
+        btn.hover:Hide()
+
         btn.count = btn:CreateFontString(nil, "OVERLAY", "NumberFontNormalSmall")
         btn.count:SetPoint("BOTTOMRIGHT", btn.icon, "BOTTOMRIGHT", -1, 1)
+        btn.count:SetTextColor(1, 1, 1)
+        styleOutline(btn.count, 11)
+
         btn.price = btn:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-        btn.price:SetPoint("TOP", btn.icon, "BOTTOM", 0, -1)
-        btn.price:SetTextColor(0.85, 0.85, 0.85)
+        btn.price:SetPoint("TOP", btn.border, "BOTTOM", 0, -2)
+        btn.price:SetTextColor(0.95, 0.86, 0.58)
+        styleOutline(btn.price, 10)
+
         btn:SetScript("OnEnter", function(self)
+            if self.hover then self.hover:Show() end
+            if self.border then self.border:SetColorTexture(ACCENT[1], ACCENT[2], ACCENT[3], 1) end
             local e = self._entry
             if not e then return end
             GameTooltip:SetOwner(self, "ANCHOR_TOP")
@@ -207,7 +292,16 @@ local function buildBar()
             GameTooltip:AddLine(tr("휠클릭: 목록에서 영구 제외", "Middle-Click: Permanently exclude"), 0.72, 0.84, 0.95)
             GameTooltip:Show()
         end)
-        btn:SetScript("OnLeave", function() GameTooltip:Hide() end)
+        btn:SetScript("OnLeave", function(self)
+            if self.hover then self.hover:Hide() end
+            local e = self._entry
+            local q = e and e.quality
+            if self.border then
+                if q == 0 then self.border:SetColorTexture(0.48, 0.50, 0.54, 0.95)
+                else self.border:SetColorTexture(0.28, 0.38, 0.46, 0.95) end
+            end
+            GameTooltip:Hide()
+        end)
         btn:SetScript("OnClick", function(self, mouseBtn)
             local e = self._entry
             if not e then return end
@@ -234,27 +328,38 @@ end
 function QuickJunk.Refresh()
     if not (ns.cfg and ns.cfg.quickJunkBar) or (InCombatLockdown and InCombatLockdown()) then
         if barFrame then barFrame:Hide() end
-        return
+        return false
     end
     local threshold = tonumber(ns.cfg.quickJunkThreshold) or 5
     local maxQ = tonumber(ns.cfg.quickJunkMaxQuality) or 0
     local list, free = QuickJunk.Scan(MAX_CELLS, maxQ)
+    lastFreeSlots = free
     if free > threshold or #list == 0 then
+        dismissedAtFree = nil
         if barFrame then barFrame:Hide() end
-        return
+        return false
     end
+    if dismissedAtFree ~= nil and free >= dismissedAtFree then
+        if barFrame then barFrame:Hide() end
+        return false
+    end
+    dismissedAtFree = nil
     local f = buildBar()
     f.header:SetText(tr(
-        string.format("빈 칸 %d · 최저가 잡템 (Ctrl+클릭 삭제)", free),
+        string.format("빈 칸 %d · 최저가 잡템 (Ctrl+클릭)", free),
         string.format("%d free · Cheapest junk (Ctrl+Click)", free)))
     local shown = #list
-    f:SetWidth(max(190, 16 + shown * 48 - 8))
+    f:SetWidth(max(216, 16 + shown * 48 - 6))
     for i = 1, MAX_CELLS do
         local btn = f.cells[i]
         local e = list[i]
         btn._entry = e
         if e then
             btn.icon:SetTexture(e.icon or "Interface\\Icons\\INV_Misc_QuestionMark")
+            if btn.border then
+                if e.quality == 0 then btn.border:SetColorTexture(0.48, 0.50, 0.54, 0.95)
+                else btn.border:SetColorTexture(0.28, 0.38, 0.46, 0.95) end
+            end
             btn.count:SetText(e.count > 1 and tostring(e.count) or "")
             btn.price:SetText(shortCoin(e.value))
             btn:Show()
@@ -263,6 +368,7 @@ function QuickJunk.Refresh()
         end
     end
     f:Show()
+    return true
 end
 
 local watcher = CreateFrame("Frame")

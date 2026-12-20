@@ -373,8 +373,14 @@ function ns.AddTooltipItemLines(tip, id)
     local price = ns.Price(id)
     local trend = ns.cfg.tooltipTrend and ns.History.TrendText(id)
     if price and not ns.Auction.TooltipActive() then
-        tip:AddDoubleLine(ns.T("prices") .. " / 1" .. (trend and ("  " .. trend) or ""), ns.Money(price.unit), .94, .72, .42, 1, .82, .4)
-        tip:AddLine(ns.T("cached") .. ": " .. stamp(price.time), .65, .72, .78)
+        if price.community == true then
+            local n = tonumber(price.reporters) or 1
+            local cLabel = ns.Lang("커뮤니티 시세 (" .. n .. "명)", "Community (" .. n .. ")")
+            tip:AddDoubleLine(cLabel, ns.Money(price.unit), .56, .84, .94, 1, .82, .4)
+        else
+            tip:AddDoubleLine(ns.T("prices") .. " / 1" .. (trend and ("  " .. trend) or ""), ns.Money(price.unit), .94, .72, .42, 1, .82, .4)
+            tip:AddLine(ns.T("cached") .. ": " .. stamp(price.time), .65, .72, .78)
+        end
     elseif trend and not ns.TooltipShowsTrend() then
         local line = ns.History.TrendLine(id)
         if line then tip:AddLine(line, .94, .72, .42) end
@@ -382,9 +388,12 @@ function ns.AddTooltipItemLines(tip, id)
     for _, row in ipairs(ns.CachedCounts(id)) do
 
         local bags, bank = tonumber(row.bags) or 0, tonumber(row.bank) or 0
+        local mail, eq = tonumber(row.mail) or 0, tonumber(row.equipped) or 0
         local parts = {}
         if bags > 0 then parts[#parts + 1] = ns.T("bags") .. " " .. bags end
         if bank > 0 then parts[#parts + 1] = ns.T("bank") .. " " .. bank end
+        if mail > 0 then parts[#parts + 1] = ns.Text("mail") .. " " .. mail end
+        if eq > 0 then parts[#parts + 1] = ns.Text("equipped") .. " " .. eq end
         if #parts > 0 then
 
             tip:AddLine((row.key:match("^(.-) %- ") or row.key) .. "   |cffe6f0f5" .. table.concat(parts, " · ") .. "|r",
@@ -407,9 +416,12 @@ local function enterItem(self)
     if not e or e.empty then return end
     GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
     ns.HoldTooltipTag(GameTooltip)
-    if API.UsableSnapshot() then GameTooltip:SetBagItem(e.bag, e.slot)
+    if API.UsableSnapshot() and not e.location then GameTooltip:SetBagItem(e.bag, e.slot)
     elseif e.link then GameTooltip:SetHyperlink(e.link) end
     ns.AddTooltipInfo(GameTooltip, e.id)
+    if e.charName and e.locationText then
+        GameTooltip:AddLine(e.charName .. " · " .. e.locationText, .72, .88, 1)
+    end
     if not API.UsableSnapshot() then GameTooltip:AddLine(ns.Text("readonly"), 1, .75, .35) end
     if e.sources and #e.sources > 1 then GameTooltip:AddLine("Σ " .. e.count .. " · " .. string.format(ns.Text("stacks"), #e.sources), .65, .72, .78) end
     ns.ReleaseTooltipTag(GameTooltip)
@@ -418,7 +430,12 @@ end
 local function clickItem(self, mouse)
     if ns.mode == "prices" and self.priceID then ns.PriceCatalog.Click(self.priceID, mouse); return end
     local e = self.entry
-    if not e or not API.UsableSnapshot() then return end
+    if not e then return end
+    if not e.empty and e.link and IsShiftKeyDown and IsShiftKeyDown() then
+        if HandleModifiedItemClick then HandleModifiedItemClick(e.link) end
+        return
+    end
+    if not API.UsableSnapshot() then return end
     if not e.empty and e.bag and IsAltKeyDown and IsAltKeyDown() then
         local source = e.sources and e.sources[1] or e
         if ns.AuctionTrade.OnBagClick(source.bag, source.slot, mouse) then return end
@@ -429,12 +446,167 @@ local function clickItem(self, mouse)
         end
         return
     end
-    if IsShiftKeyDown and IsShiftKeyDown() then
-        if HandleModifiedItemClick then HandleModifiedItemClick(e.link) end
-        return
-    end
     local source = e.sources and e.sources[1] or e
     if mouse == "RightButton" then API.Use(source) else API.Pickup(source) end
+end
+
+local UPGRADE_COLORS = {
+    main = { 0.25, 0.96, 0.38 },
+    off  = { 0.35, 0.72, 1.00 },
+    boe  = { 1.00, 0.72, 0.20 },
+}
+
+local LOC_BADGE_COLORS = {
+    bags     = "|cff5ed68a",
+    bank     = "|cff66b2ff",
+    mail     = "|cffffc857",
+    equipped = "|cffc58cff",
+}
+
+function ns.EvaluateItemBadges(e)
+    local out = { upgrade = nil, wish = false, ahProfit = false }
+    if type(e) ~= "table" or e.empty then return out end
+    local res
+    if e.link and API.IsEquipment(e) and ns.selected == ns.player and (not e.location or e.location == "bags" or e.location == "bank") then
+        local bgf = rawget(_G, "BayzUI_BestGear")
+        if type(bgf) == "table" and type(bgf.PeekTooltipComparison) == "function" then
+            local okU, r = pcall(bgf.PeekTooltipComparison, e.link)
+            if okU and type(r) == "table" then
+                res = r
+                local mainDelta = tonumber(res.delta)
+                if mainDelta == nil and type(res.current) == "table" and type(res.current.best) == "table" then
+                    mainDelta = tonumber(res.current.best.delta)
+                end
+                if res.ready ~= false and (not mainDelta or mainDelta <= 0) and res.others == nil then
+                    local okD, det = pcall(bgf.PeekTooltipComparison, e.link, nil, nil, nil, true)
+                    if okD and type(det) == "table" then
+                        res = det
+                        mainDelta = tonumber(res.delta)
+                        if mainDelta == nil and type(res.current) == "table" and type(res.current.best) == "table" then
+                            mainDelta = tonumber(res.current.best.delta)
+                        end
+                    end
+                end
+                local offDelta = 0
+                if type(res.others) == "table" then
+                    for _, other in ipairs(res.others) do
+                        local d = type(other) == "table" and type(other.best) == "table" and tonumber(other.best.delta) or 0
+                        if d > offDelta then offDelta = d end
+                    end
+                end
+                if res.ready ~= false and ((mainDelta and mainDelta > 0) or offDelta > 0) then
+                    local isBoE = (e.bindType == 2 and not e.bound) or (e.bindType == nil and e.bound == false)
+                    if isBoE then
+                        out.upgrade = "boe"
+                    elseif mainDelta and mainDelta > 0 then
+                        out.upgrade = "main"
+                    else
+                        out.upgrade = "off"
+                    end
+                end
+            end
+        end
+    end
+    if e.id ~= nil then
+        out.wish = (ns.IsWishlisted and ns.IsWishlisted(e.id, res)) and true or false
+        if out.wish and ns.selected == ns.player and ns.storage == "bags" and ns.cfg
+            and ns.cfg.itemLock and ns.cfg.autoLockWishlist and ns.Locks and ns.Locks.AutoLockWishlist
+            and not ns.Locks.IsLocked(e.id) then
+            ns.Locks.AutoLockWishlist(e.id, true)
+        end
+        if ns.cfg and ns.cfg.ahProfitBadge ~= false and not e.bound and e.bindType ~= 1 and e.bindType ~= 4
+            and not e.quest and e.classID ~= 12 and e.classID ~= 13 then
+            local sell = tonumber(e.sellPrice) or 0
+            if sell > 0 then
+                local quote = ns.Price and ns.Price(e.id)
+                local ah = type(quote) == "table" and tonumber(quote.unit) or 0
+                if ah >= sell * 2 then
+                    out.ahProfit = true
+                end
+            end
+        end
+    end
+    return out
+end
+
+local function applyItemBadges(b, e)
+    if not b.upgradeArrow then
+        b.upgradeArrow = b:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+        if UI.ApplyFont then
+            UI.ApplyFont(b.upgradeArrow, "outline", 11)
+        else
+            local font = b.upgradeArrow.GetFont and b.upgradeArrow:GetFont()
+            if font and b.upgradeArrow.SetFont then b.upgradeArrow:SetFont(font, 11, "OUTLINE") end
+        end
+        b.upgradeArrow:SetPoint("TOPLEFT", b.icon, "TOPLEFT", 1, -1)
+    end
+    if not b.wishStar then
+        b.wishStar = b:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+        if UI.ApplyFont then
+            UI.ApplyFont(b.wishStar, "outline", 11)
+        else
+            local font = b.wishStar.GetFont and b.wishStar:GetFont()
+            if font and b.wishStar.SetFont then b.wishStar:SetFont(font, 11, "OUTLINE") end
+        end
+        b.wishStar:SetText("★")
+        b.wishStar:SetTextColor(1.0, 0.84, 0.15)
+    end
+    if not b.ahCoin then
+        b.ahCoin = b:CreateTexture(nil, "OVERLAY", nil, 3)
+        b.ahCoin:SetSize(10, 10)
+        b.ahCoin:SetTexture("Interface\\MoneyFrame\\UI-GoldIcon")
+    end
+    if ns.mode == "prices" or not e or e.empty then
+        b.upgradeArrow:Hide()
+        b.wishStar:Hide()
+        b.ahCoin:Hide()
+        b.tag:ClearAllPoints(); b.tag:SetPoint("TOPLEFT", 3, -3)
+        return
+    end
+    local badges = ns.EvaluateItemBadges(e)
+    if badges.upgrade and ns._renderUpgrades then
+        local uKey = (e.bag and e.slot) and (e.bag .. ":" .. e.slot) or tostring(e.id or "")
+        ns._renderUpgrades[uKey] = badges.upgrade
+    end
+    if badges.upgrade then
+        local uc = UPGRADE_COLORS[badges.upgrade]
+        b.upgradeArrow:SetText("▲")
+        b.upgradeArrow:SetTextColor(uc[1], uc[2], uc[3])
+        b.upgradeArrow:Show()
+        b.tag:ClearAllPoints(); b.tag:SetPoint("TOPLEFT", b.icon, "TOPLEFT", 11, -1)
+    else
+        b.upgradeArrow:Hide()
+        b.tag:ClearAllPoints(); b.tag:SetPoint("TOPLEFT", 3, -3)
+    end
+    if badges.wish then
+        b.wishStar:ClearAllPoints()
+        if (e.count or 0) > 1 then
+            b.wishStar:SetPoint("TOP", b.icon, "TOP", 0, -1)
+        else
+            b.wishStar:SetPoint("BOTTOMRIGHT", b.icon, "BOTTOMRIGHT", -1, 1)
+        end
+        b.wishStar:Show()
+    else
+        b.wishStar:Hide()
+    end
+    if badges.ahProfit then
+        b.ahCoin:ClearAllPoints()
+        local hasLevel = (b.level and b.level:GetText() or "") ~= ""
+        if hasLevel then
+            if badges.wish and (e.count or 0) <= 1 then
+                b.ahCoin:SetPoint("BOTTOMRIGHT", b.icon, "BOTTOMRIGHT", -12, 1)
+            else
+                b.ahCoin:SetPoint("BOTTOMRIGHT", b.icon, "BOTTOMRIGHT", -1, 1)
+            end
+        else
+            b.ahCoin:SetPoint("TOPRIGHT", b.icon, "TOPRIGHT", -1, -1)
+        end
+        b.ahCoin:Show()
+    else
+        b.ahCoin:Hide()
+    end
+    local lockChar = e.charKey or (ns.IsAllCharacters and ns.IsAllCharacters() and ns.player) or ns.selected
+    b.lock:SetShown(e.id ~= nil and ns.Locks.IsLocked(e.id, lockChar))
 end
 
 local BUILD_MS, BUILD_MIN, BUILD_FALLBACK = 16, 8, 40
@@ -451,12 +623,34 @@ function buildItemButton()
     b.money = UI.Label(b, "", 12); b.money:SetPoint("RIGHT", -10, 0); b.money:SetWidth(215); b.money:SetJustifyH("RIGHT")
     b.detailVal = UI.Label(b, "", 12); b.detailVal:SetWidth(70); b.detailVal:SetJustifyH("CENTER"); b.detailVal:Hide()
     b.priceAge = UI.Label(b, "", 10); b.priceAge:SetTextColor(unpack(UI.Theme.muted))
+    b.locBadge = UI.Label(b, "", 11); b.locBadge:SetJustifyH("CENTER"); b.locBadge:Hide()
     b.fresh = UI.Label(b, "●", 10); b.fresh:SetPoint("BOTTOMLEFT", b.icon, "BOTTOMLEFT", 1, 0); b.fresh:SetTextColor(.35, 1, .65)
     b.lock = b:CreateTexture(nil, "OVERLAY", nil, 2); b.lock:SetSize(12, 12); b.lock:SetPoint("BOTTOMLEFT", b.icon, "BOTTOMLEFT", 0, 0)
     b.lock:SetTexture("Interface\\PetBattles\\PetBattle-LockIcon"); b.lock:Hide()
 
     b.questBang = b:CreateTexture(nil, "OVERLAY", nil, 1); b.questBang:SetAllPoints(b.icon)
     b.questBang:SetTexture(TEXTURE_ITEM_QUEST_BANG or "Interface\\ContainerFrame\\UI-Icon-QuestBang"); b.questBang:Hide()
+
+    b.upgradeArrow = b:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+    if UI.ApplyFont then
+        UI.ApplyFont(b.upgradeArrow, "outline", 11)
+    else
+        local uFont = b.upgradeArrow.GetFont and b.upgradeArrow:GetFont()
+        if uFont and b.upgradeArrow.SetFont then b.upgradeArrow:SetFont(uFont, 11, "OUTLINE") end
+    end
+    b.upgradeArrow:SetPoint("TOPLEFT", b.icon, "TOPLEFT", 1, -1); b.upgradeArrow:SetText("▲"); b.upgradeArrow:Hide()
+
+    b.wishStar = b:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+    if UI.ApplyFont then
+        UI.ApplyFont(b.wishStar, "outline", 11)
+    else
+        local wFont = b.wishStar.GetFont and b.wishStar:GetFont()
+        if wFont and b.wishStar.SetFont then b.wishStar:SetFont(wFont, 11, "OUTLINE") end
+    end
+    b.wishStar:SetText("★"); b.wishStar:SetTextColor(1.0, 0.84, 0.15); b.wishStar:Hide()
+
+    b.ahCoin = b:CreateTexture(nil, "OVERLAY", nil, 3); b.ahCoin:SetSize(10, 10)
+    b.ahCoin:SetTexture("Interface\\MoneyFrame\\UI-GoldIcon"); b.ahCoin:Hide()
 
     b.bagEdge = UI.Frame("Frame", nil, b)
     b.bagEdge:SetPoint("TOPLEFT", -2, 2); b.bagEdge:SetPoint("BOTTOMRIGHT", 2, -2)
@@ -524,32 +718,10 @@ local function renderItem(e, index, x, y, width, height, list)
     b.name:ClearAllPoints(); b.name:SetPoint("LEFT", height + 6, 0)
     b.money:ClearAllPoints(); b.money:SetPoint("RIGHT", -10, 0); b.money:SetWidth(215); b.money:SetJustifyH("RIGHT")
     b.money:SetText(""); b.detailVal:Hide(); b.priceAge:SetJustifyH("LEFT"); b.priceAge:Hide()
-    b.lock:SetShown(not e.empty and e.id ~= nil and ns.Locks.IsLocked(e.id, ns.selected))
+    if b.locBadge then b.locBadge:Hide() end
+    b.lock:SetShown(not e.empty and e.id ~= nil and ns.Locks.IsLocked(e.id, e.charKey or ns.selected))
     b.questBang:SetShown(not e.empty and e.questStart == true)
-
-    if not b.upgradeArrow then
-        b.upgradeArrow = b:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
-        b.upgradeArrow:SetPoint("TOPLEFT", b, "TOPLEFT", 2, -1)
-    end
-    local showUp = false
-    if not e.empty and e.link and API.IsEquipment(e) and ns.selected == ns.player then
-        local bgf = rawget(_G, "BayzUI_BestGear")
-        if type(bgf) == "table" and type(bgf.PeekTooltipComparison) == "function" then
-            local okU, res = pcall(bgf.PeekTooltipComparison, e.link)
-            if okU and type(res) == "table" and res.ready and type(res.best) == "table" and (res.best.delta or 0) > 0 then
-                showUp = true
-                b.upgradeArrow:SetText("▲")
-                if e.bound == false then
-                    b.upgradeArrow:SetTextColor(1.0, 0.72, 0.20)
-                elseif res.offspec then
-                    b.upgradeArrow:SetTextColor(0.35, 0.72, 1.0)
-                else
-                    b.upgradeArrow:SetTextColor(0.25, 0.96, 0.38)
-                end
-            end
-        end
-    end
-    b.upgradeArrow:SetShown(showUp)
+    applyItemBadges(b, e)
     local showEdge = (bagKind == "reagent" or bagKind == "special")
     if showEdge and b.bagEdge.SetBackdropBorderColor then
         local ec = bagColor or { .35, .65, .3 }
@@ -569,34 +741,63 @@ local function renderHeader(section, index, x, y, width, rowHeight)
     local b = headers[index]
     if not b then
         b = UI.Button(ns.content, "", width, function(self, mouse)
-            if mouse == "RightButton" then ns.CategoryMenu(self.category)
+            if self.isAllCharGroup and self.charKey then
+                ns.allCharCollapsed = ns.allCharCollapsed or {}
+                ns.allCharCollapsed[self.charKey] = not ns.allCharCollapsed[self.charKey]
+                ns.Refresh()
+            elseif mouse == "RightButton" then ns.CategoryMenu(self.category)
             else local c = ns.CategoryConfig(self.category); c.collapsed = not c.collapsed; ns.Refresh() end
         end)
         b:RegisterForClicks("LeftButtonUp", "RightButtonUp")
-        b:SetScript("OnReceiveDrag", function(self) ns.AssignItem(self.category) end)
+        b:SetScript("OnReceiveDrag", function(self) if not self.isAllCharGroup then ns.AssignItem(self.category) end end)
         b.summary = UI.Label(b, "", 10); b.summary:SetPoint("BOTTOMLEFT", 29, 4); b.summary:SetTextColor(unpack(UI.Theme.accent))
         headers[index] = b
     end
-    local compact = headerHeight(section, width) > 23
+    local compact = (not section.isAllCharGroup) and (headerHeight(section, width) > 23)
     local height = math.max(compact and 40 or 23, rowHeight or 0)
-    b.category = section.id; b:ClearAllPoints(); b:SetPoint("TOPLEFT", x, -y); b:SetSize(width, height)
+    b.category = section.id
+    b.isAllCharGroup = section.isAllCharGroup and true or false
+    b.charKey = section.charKey
+    b:ClearAllPoints(); b:SetPoint("TOPLEFT", x, -y); b:SetSize(width, height)
     b.text:SetWidth(width - 12); b.text:SetJustifyH("LEFT")
-    local cfg = ns.CategoryConfig(section.id)
-    local extra = ""
-    if section.isEmptyBags and #(section.emptyGroups or {}) > 1 and width >= 300 then
-        local parts = {}
-        for _, g in ipairs(section.emptyGroups) do parts[#parts + 1] = g.name .. " " .. tostring(g.count or 0) end
-        extra = "   |cff9cb4c2(" .. table.concat(parts, " · ") .. ")|r"
-    elseif not compact and (section.value or 0) > 0 then
-        extra = "   ≈ " .. ns.Money(section.value)
-    end
-    b.text:SetText((cfg.collapsed and "+ " or "− ") .. (cfg.pinned and "★ " or "") .. section.name .. " · " .. section.count .. extra)
-    if b.text.SetWordWrap then b.text:SetWordWrap(false) end
-    UI.SetIcon(b, UI.CategoryIcon(section.id)); UI.Selected(b, ns.filterCategory == section.id)
-    b.summary:SetShown(compact)
-    if compact then
-        b.text:ClearAllPoints(); b.text:SetPoint("TOPLEFT", 29, -4)
-        b.summary:SetWidth(width - 36); b.summary:SetText("≈ " .. ns.Money(section.value))
+    if section.isAllCharGroup then
+        local collapsed = ns.allCharCollapsed and ns.allCharCollapsed[section.charKey]
+        local locParts = {}
+        local cb = section.countsByLoc or {}
+        if (cb.bags or 0) > 0 then locParts[#locParts + 1] = ns.T("bags") .. " " .. cb.bags end
+        if (cb.bank or 0) > 0 then locParts[#locParts + 1] = ns.T("bank") .. " " .. cb.bank end
+        if (cb.mail or 0) > 0 then locParts[#locParts + 1] = ns.Text("mail") .. " " .. cb.mail end
+        if (cb.equipped or 0) > 0 then locParts[#locParts + 1] = ns.Text("equipped") .. " " .. cb.equipped end
+        local extra = #locParts > 0 and ("   |cff9cb4c2(" .. table.concat(locParts, " · ") .. ")|r") or ""
+        if (section.value or 0) > 0 and width >= 420 then
+            extra = extra .. "   ≈ " .. ns.Money(section.value)
+        end
+        b.text:SetText((collapsed and "+ " or "− ") .. section.name .. " · " .. tostring(section.count or 0) .. extra)
+        if b.text.SetWordWrap then b.text:SetWordWrap(false) end
+        UI.CharacterIcons(b, section)
+        UI.Selected(b, ns.filterCategory == section.id)
+        b.summary:Hide()
+    else
+        local cfg = ns.CategoryConfig(section.id)
+        local extra = ""
+        if section.isEmptyBags and #(section.emptyGroups or {}) > 1 and width >= 300 then
+            local parts = {}
+            for _, g in ipairs(section.emptyGroups) do parts[#parts + 1] = g.name .. " " .. tostring(g.count or 0) end
+            extra = "   |cff9cb4c2(" .. table.concat(parts, " · ") .. ")|r"
+        elseif not compact and (section.value or 0) > 0 then
+            extra = "   ≈ " .. ns.Money(section.value)
+        end
+        b.text:SetText((cfg.collapsed and "+ " or "− ") .. (cfg.pinned and "★ " or "") .. section.name .. " · " .. section.count .. extra)
+        if b.text.SetWordWrap then b.text:SetWordWrap(false) end
+        if b.raceIcon then b.raceIcon:Hide() end
+        UI.SetIcon(b, UI.CategoryIcon(section.id))
+        if b.icon then b.icon:SetTexCoord(0, 1, 0, 1) end
+        UI.Selected(b, ns.filterCategory == section.id)
+        b.summary:SetShown(compact)
+        if compact then
+            b.text:ClearAllPoints(); b.text:SetPoint("TOPLEFT", 29, -4)
+            b.summary:SetWidth(width - 36); b.summary:SetText("≈ " .. ns.Money(section.value))
+        end
     end
     b:Show()
     return height
@@ -734,23 +935,38 @@ function ns.CreateWindow()
         end
         if not f.ahFilterMenu then
             local m = UI.Frame("Frame", "BayzUIBagsAHFilterMenu", f)
-            m:SetSize(196, 274)
+            m:SetSize(204, 304)
             m:SetFrameStrata("DIALOG")
             m:SetFrameLevel(f:GetFrameLevel() + 40)
+            m:SetClampedToScreen(true)
             UI.Surface(m, 0.06, 0.08, 0.11, 0.98)
             if ns.Skin then ns.Skin.Window(m) end
             m:EnableMouse(true)
 
-            m.lvlTitle = UI.Label(m, "", 12)
-            m.lvlTitle:SetPoint("TOPLEFT", 14, -12)
+            m.headerBg = m:CreateTexture(nil, "BACKGROUND", nil, 1)
+            m.headerBg:SetPoint("TOPLEFT", 1, -1); m.headerBg:SetPoint("TOPRIGHT", -1, -1); m.headerBg:SetHeight(30)
+            m.headerBg:SetColorTexture(unpack(UI.Theme.panel))
+            m.brandLine = m:CreateTexture(nil, "ARTWORK")
+            m.brandLine:SetPoint("TOPLEFT", 1, -30); m.brandLine:SetPoint("TOPRIGHT", -1, -30); m.brandLine:SetHeight(2)
+            m.brandLine:SetColorTexture(unpack(UI.Theme.accent))
+            m.headerTitle = UI.Label(m, "", 12, "outline")
+            m.headerTitle:SetPoint("TOPLEFT", 12, -9)
+            m.headerTitle:SetTextColor(unpack(UI.Theme.accent))
+            m.title = m.headerTitle
+            if ns.Skin and ns.Skin.Header then ns.Skin.Header(m, m.brandLine, m.headerBg) end
+            m.closeBtn = UI.CloseButton(m, function() m:Hide() end)
+            m.closeBtn:ClearAllPoints(); m.closeBtn:SetPoint("TOPRIGHT", -5, -5); m.closeBtn:SetSize(20, 20)
+
+            m.lvlTitle = UI.Label(m, "", 11)
+            m.lvlTitle:SetPoint("TOPLEFT", 14, -40)
             m.lvlTitle:SetTextColor(unpack(UI.Theme.accent))
 
-            local minBox = UI.Edit(m, 52, 22)
-            minBox:SetPoint("TOPLEFT", 14, -30)
+            local minBox = UI.Edit(m, 54, 22)
+            minBox:SetPoint("TOPLEFT", 14, -58)
             minBox:SetNumeric(true); minBox:SetMaxLetters(2); minBox:SetJustifyH("CENTER")
             local dash = UI.Label(m, "-", 12)
             dash:SetPoint("LEFT", minBox, "RIGHT", 5, 0)
-            local maxBox = UI.Edit(m, 52, 22)
+            local maxBox = UI.Edit(m, 54, 22)
             maxBox:SetPoint("LEFT", dash, "RIGHT", 5, 0)
             maxBox:SetNumeric(true); maxBox:SetMaxLetters(2); maxBox:SetJustifyH("CENTER")
             local function applyLv()
@@ -771,16 +987,16 @@ function ns.CreateWindow()
                 ns.PriceCatalog.filters.uncollectedOnly = on and true or false
                 ns.PriceCatalog.TouchFilters()
             end)
-            m.chkUncollected:SetPoint("TOPLEFT", 12, -62)
+            m.chkUncollected:SetPoint("TOPLEFT", 12, -88)
 
             m.chkUsable = UI.Check(m, "", false, function(on)
                 ns.PriceCatalog.filters.usableOnly = on and true or false
                 ns.PriceCatalog.TouchFilters()
             end)
-            m.chkUsable:SetPoint("TOPLEFT", 12, -86)
+            m.chkUsable:SetPoint("TOPLEFT", 12, -112)
 
-            m.qualTitle = UI.Label(m, "", 12)
-            m.qualTitle:SetPoint("TOPLEFT", 14, -116)
+            m.qualTitle = UI.Label(m, "", 11)
+            m.qualTitle:SetPoint("TOPLEFT", 14, -142)
             m.qualTitle:SetTextColor(unpack(UI.Theme.accent))
 
             m.qualChecks = {}
@@ -792,22 +1008,36 @@ function ns.CreateWindow()
                     ns.PriceCatalog.filters.qualities[qIdx] = on and true or false
                     ns.PriceCatalog.TouchFilters()
                 end)
-                cb:SetPoint("TOPLEFT", 12, -134 - q * 19)
+                cb:SetPoint("TOPLEFT", 12, -160 - q * 19)
                 local qc = ITEM_QUALITY_COLORS and ITEM_QUALITY_COLORS[q]
                 if qc and cb.label then cb.label:SetTextColor(qc.r, qc.g, qc.b, 1) end
                 cb._ko, cb._en = qNamesKo[q], qNamesEn[q]
                 m.qualChecks[q] = cb
             end
 
-            m.resetBtn = UI.Button(m, "", 168, function()
+            m.resetBtn = UI.Button(m, "", 176, function()
                 ns.PriceCatalog.ResetFilters()
                 if m.Sync then m:Sync() end
             end)
-            m.resetBtn:SetHeight(20)
+            m.resetBtn:SetHeight(22)
             m.resetBtn:SetPoint("BOTTOM", 0, 8)
+
+            m:SetScript("OnHide", function(self)
+                if self.minBox then self.minBox:ClearFocus() end
+                if self.maxBox then self.maxBox:ClearFocus() end
+            end)
+            pcall(m.RegisterEvent, m, "GLOBAL_MOUSE_DOWN")
+            m:SetScript("OnEvent", function(self)
+                if not self:IsShown() or not MouseIsOver then return end
+                if self.openedAt and GetTime and (GetTime() - self.openedAt) < 0.05 then return end
+                if not MouseIsOver(self) and not MouseIsOver(f.ahFilterBtn) then self:Hide() end
+            end)
+            if UI.AddSpecialFrame then UI.AddSpecialFrame("BayzUIBagsAHFilterMenu")
+            elseif UISpecialFrames then UISpecialFrames[#UISpecialFrames + 1] = "BayzUIBagsAHFilterMenu" end
 
             function m:Sync()
                 local flt = ns.PriceCatalog.filters
+                self.headerTitle:SetText(koText("경매장 필터", "AH Filters"))
                 self.lvlTitle:SetText(koText("레벨 범위", "Level Range"))
                 if not self.minBox:HasFocus() then self.minBox:SetText(flt.minLevel and tostring(flt.minLevel) or "") end
                 if not self.maxBox:HasFocus() then self.maxBox:SetText(flt.maxLevel and tostring(flt.maxLevel) or "") end
@@ -828,6 +1058,7 @@ function ns.CreateWindow()
         f.ahFilterMenu:ClearAllPoints()
         f.ahFilterMenu:SetPoint("TOPRIGHT", self, "BOTTOMRIGHT", 0, -3)
         f.ahFilterMenu:Sync()
+        f.ahFilterMenu.openedAt = GetTime and GetTime() or 0
         f.ahFilterMenu:Show()
     end)
     f.ahFilterBtn:SetHeight(26)
@@ -903,6 +1134,7 @@ function ns.CreateWindow()
     end)
     f.search:SetScript("OnLeave", function() GameTooltip:Hide() end)
     f.status = UI.Label(f, ""); f.status:SetPoint("TOPLEFT", 16, -137); f.status:SetWidth(810)
+
     f.sideScroll = CreateFrame("ScrollFrame", nil, f)
     f.sideScroll:SetPoint("TOPLEFT", 12, -158); f.sideScroll:SetSize(130, 407)
     f.sidebar = UI.Frame("Frame", nil, f.sideScroll); f.sidebar:SetSize(130, 407); UI.Surface(f.sidebar, .07, .11, .14)
@@ -1038,11 +1270,12 @@ function ns.CreateWindow()
     f.scan = UI.Button(f, ns.T("scan"), 155, function() ns.Auction.Start("full") end); f.scan:SetPoint("BOTTOMLEFT", 16, 40)
     f.bagScan = UI.Button(f, ns.T("bagScan"), 155, function() ns.Auction.Start("bags") end); f.bagScan:SetPoint("LEFT", f.scan, "RIGHT", 6, 0)
     f.stopScan = UI.Button(f, ns.T("stop"), 70, function() ns.Auction.Stop() end); f.stopScan:SetPoint("LEFT", f.bagScan, "RIGHT", 6, 0)
-    f.clearNew = UI.Button(f, ns.T("new") .. " ✓", 130, function() ns.newItems = {}; ns.Refresh() end); f.clearNew:SetPoint("BOTTOMRIGHT", -16, 10)
-    f.buyBank = UI.Button(f, "+ " .. ns.T("bank"), 130, function()
+
+    f.clearNew = UI.Button(f, ns.T("new") .. " ✓", 110, function() ns.newItems = {}; ns.Refresh() end); f.clearNew:SetPoint("BOTTOMRIGHT", -16, 10)
+    f.buyBank = UI.Button(f, "+ " .. ns.T("bank"), 110, function()
         if ns.state.bank and not API.InCombat() and BuyBankSlot then BuyBankSlot() end
     end); f.buyBank:SetPoint("BOTTOMRIGHT", -16, 10)
-    f.sort = UI.Button(f, ns.Text("sort"), 90, function() ns.SortStorage() end); f.sort:SetPoint("BOTTOMRIGHT", -152, 10)
+    f.sort = UI.Button(f, ns.Text("sort"), 72, function() ns.SortStorage() end); f.sort:SetPoint("BOTTOMRIGHT", -130, 10)
     f.sort:HookScript("OnEnter", function(self)
         GameTooltip:SetOwner(self, "ANCHOR_TOP"); GameTooltip:AddLine(ns.Text("sortHelp"), 1, 1, 1, true); GameTooltip:Show()
     end)
@@ -1061,11 +1294,12 @@ function ns.CreateWindow()
 end
 local function renderSidebar(sections)
     local prices = ns.mode == "prices"
+    local allAlts = (not prices) and ns.IsAllCharacters and ns.IsAllCharacters()
     local all = { { id = false, name = ns.T("show") .. " · " .. ns.T("grid"), depth = 0 } }
     for _, s in ipairs(sections) do all[#all + 1] = s end
     if prices then all = ns.PriceCatalog.Categories() end
 
-    if not prices and ns.filterCategory then
+    if not prices and not allAlts and ns.filterCategory then
         local selected = ns.filterCategory; ns.filterCategory = nil
         sections = ns.BuildModel(ns.Snapshot(), ns.window.search:GetText())
         ns.filterCategory = selected
@@ -1078,14 +1312,14 @@ local function renderSidebar(sections)
             b = UI.Button(ns.window.sidebar, "", 118, function(self, mouse)
                 if ns.mode == "prices" then
                     ns.PriceCatalog.SelectNode(self.sel1, self.sel2, self.sel3)
-                elseif mouse == "RightButton" and self.category then
+                elseif mouse == "RightButton" and self.category and not (ns.IsAllCharacters and ns.IsAllCharacters()) then
                     ns.CategoryMenu(self.category)
                 else
                     ns.filterCategory = self.category; ns.scroll:SetVerticalScroll(0); ns.Refresh()
                 end
             end)
             b:RegisterForClicks("LeftButtonUp", "RightButtonUp")
-            b:SetScript("OnReceiveDrag", function(self) if ns.mode ~= "prices" and self.category then ns.AssignItem(self.category) end end)
+            b:SetScript("OnReceiveDrag", function(self) if ns.mode ~= "prices" and not (ns.IsAllCharacters and ns.IsAllCharacters()) and self.category then ns.AssignItem(self.category) end end)
             b.guideBar = ns.window.sidebar:CreateTexture(nil, "ARTWORK")
             b.guideBar:SetWidth(2)
             b.guideBar:SetColorTexture(UI.Theme.border[1], UI.Theme.border[2], UI.Theme.border[3], 0.85)
@@ -1101,12 +1335,13 @@ local function renderSidebar(sections)
         b:SetSize(btnW, rowH)
         b:ClearAllPoints()
         b:SetPoint("TOPLEFT", 6 + indent, -yCursor)
-        local tex = prices and (section.iconTex or UI.CategoryIcon(section.icon)) or UI.CategoryIcon(section.id)
+        local tex = prices and (section.iconTex or UI.CategoryIcon(section.icon)) or (section.isAllCharGroup and UI.icons.characters or UI.CategoryIcon(section.id))
         UI.SetIcon(b, tex)
         if b.icon then
             local icSz = (depth > 0) and 14 or UI.Sizes.buttonIcon
             b.icon:SetSize(icSz, icSz)
             b.icon:SetPoint("LEFT", (depth > 0) and 5 or 7, 0)
+            b.icon:SetTexCoord(0, 1, 0, 1)
             b.text:ClearAllPoints()
             b.text:SetPoint("LEFT", (depth > 0) and 23 or 29, 0)
             b.text:SetWidth(math.max(20, btnW - ((depth > 0) and 27 or 35)))
@@ -1285,7 +1520,21 @@ function ns.RenderCurrencies()
     end
     for i = shown + 1, #(f.currencies or {}) do f.currencies[i]:Hide() end
 end
-local function footerText(snapshot)
+local function allCharsMoney()
+    local total, count = 0, 0
+    for _, char in pairs(ns.db and ns.db.characters or {}) do
+        if type(char) == "table" and char.realm == ns.realm then
+            count = count + 1
+            total = total + (tonumber(char.money) or 0)
+        end
+    end
+    return total, count
+end
+local function footerText(snapshot, allHits, allItems)
+    if ns.IsAllCharacters and ns.IsAllCharacters() then
+        local totalGold, charCount = allCharsMoney()
+        return string.format(ns.Text("allAltsFooter"), charCount, ns.Money(totalGold), allHits or 0, allItems or 0)
+    end
     local char = ns.db.characters[ns.selected] or {}
     local space = ns.FreeSpace(snapshot, ns.storage)
 
@@ -1326,6 +1575,7 @@ local function drawInPlace(b, e)
     b.fresh:SetShown(ns.storage == "bags" and ns.selected == ns.player and ns.newItems[e.id] == true)
     b.lock:SetShown(e.id ~= nil and ns.Locks.IsLocked(e.id, ns.selected))
     b.questBang:SetShown(e.questStart == true)
+    applyItemBadges(b, e)
     if b.secure then b.secure.bzEntry = e end
 end
 
@@ -1369,6 +1619,7 @@ end
 
 function ns.NoHoldFor(seconds)
     ns.noHoldUntil = math.max(ns.noHoldUntil or 0, GetTime() + seconds)
+    if ns.WakeEvents then ns.WakeEvents() end
 end
 
 local HANDOVER_WINDOWS = { merchant = { "MerchantFrame" }, mail = { "MailFrame" }, trade = { "TradeFrame" },
@@ -1433,6 +1684,9 @@ local function renderHold(f)
                 if not place[5] then placeButton(b, place[1], place[2], place[3], place[4], true) end
                 b.count:SetText(""); b.icon:SetAlpha(.18)
                 b.lock:Hide(); b.questBang:Hide(); b.fresh:Hide(); b.level:SetText(""); b.tag:SetText("")
+                if b.upgradeArrow then b.upgradeArrow:Hide() end
+                if b.wishStar then b.wishStar:Hide() end
+                if b.ahCoin then b.ahCoin:Hide() end
                 if b.secure then updateCooldown(b.secure, e, true) end
             else
                 e.count, e.locked = live.count or 0, live.locked
@@ -1443,6 +1697,7 @@ local function renderHold(f)
     end
     return true
 end
+
 function ns.Render(bagChange)
     local f = ns.window
     if not f or not ns.cfg then return end
@@ -1485,8 +1740,15 @@ function ns.Render(bagChange)
     f.scan.text:SetText(ns.T("scan")); f.bagScan.text:SetText(ns.T("bagScan"))
     f.next.text:SetText(ns.T("next")); f.cancel.text:SetText(ns.T("stop"))
     f.clearNew.text:SetText(ns.T("new") .. " ✓")
-    f.character.text:SetText(ns.selected .. " ▾")
-    UI.CharacterIcons(f.character, ns.db.characters[ns.selected])
+    if ns.IsAllCharacters and ns.IsAllCharacters() then
+        f.character.text:SetText(ns.Text("allAlts") .. " ▾")
+        if f.character.raceIcon then f.character.raceIcon:Hide() end
+        UI.SetIcon(f.character, UI.icons.characters)
+        if f.character.icon then f.character.icon:SetTexCoord(0, 1, 0, 1) end
+    else
+        f.character.text:SetText(ns.selected .. " ▾")
+        UI.CharacterIcons(f.character, ns.db.characters[ns.selected])
+    end
     for key, button in pairs(f.tabs) do
         local selected = (ns.mode or "bags") == key
         button.text:SetText((selected and "✓ " or "") .. ns.T(key)); UI.Selected(button, selected)
@@ -1505,8 +1767,21 @@ function ns.Render(bagChange)
         end
     end
     local prices = ns.mode == "prices"
-    local model, err = {}, nil
-    if not prices then model, err = ns.BuildModel(snapshot, f.search:GetText()) end
+    local allAlts = (not prices) and ns.IsAllCharacters and ns.IsAllCharacters()
+    local model, err, allSidebar, allHits, allItems = {}, nil, nil, 0, 0
+    if not prices then
+        if allAlts then
+            local filterChar = type(ns.filterCategory) == "string" and ns.filterCategory:match("^char:(.+)$") or nil
+            allSidebar, err, allHits, allItems = ns.Search.AllCharacters(f.search:GetText(), nil)
+            if filterChar and not err then
+                model, err, allHits, allItems = ns.Search.AllCharacters(f.search:GetText(), filterChar)
+            else
+                model = allSidebar
+            end
+        else
+            model, err = ns.BuildModel(snapshot, f.search:GetText())
+        end
+    end
     f.sideScroll:Show()
     local graphID = prices and ns.PriceCatalog.selected or nil
     local graphHeight = graphID and (ns.PriceGraph.HEIGHT + 8) or 0
@@ -1535,13 +1810,20 @@ function ns.Render(bagChange)
     if prices then
         for _, b in ipairs(bagButtons) do b:Hide() end
         renderSidebar({})
+    elseif allAlts then
+        for _, b in ipairs(bagButtons) do b:Hide() end
+        renderSidebar(allSidebar or {})
     else renderSidebar(model); renderBags(snapshot) end
     local readOnly = not API.UsableSnapshot()
-    f.status:SetText(err and (ns.Text("queryError") .. err) or
-        ((readOnly and ns.Text("readonly") .. " · " or "") .. ns.T(ns.storage) .. " · " .. stamp(snapshot and snapshot.time)))
-    if not snapshot and ns.storage == "bank" then f.status:SetText(ns.Text("bankUnknown")) end
+    if allAlts then
+        f.status:SetText(err and (ns.Text("queryError") .. err) or ns.Text("allAltsStatus"))
+    else
+        f.status:SetText(err and (ns.Text("queryError") .. err) or
+            ((readOnly and ns.Text("readonly") .. " · " or "") .. ns.T(ns.storage) .. " · " .. stamp(snapshot and snapshot.time)))
+        if not snapshot and ns.storage == "bank" then f.status:SetText(ns.Text("bankUnknown")) end
+    end
     local free = #(snapshot and snapshot.free or {})
-    f.footer:SetText(footerText(snapshot))
+    f.footer:SetText(footerText(snapshot, allHits, allItems))
     f.scan:SetShown(prices); f.bagScan:SetShown(prices); f.stopScan:SetShown(prices)
     local job = ns.Auction.job
     local shared = ns.Auction.TooltipActive()
@@ -1556,13 +1838,23 @@ function ns.Render(bagChange)
         local e = q.items[q.index]
         f.queue:SetText(ns.T("move") .. " → " .. (q.target == "bank" and ns.T("bank") or ns.Text(q.target)) .. "  " .. q.index .. "/" .. #q.items .. "  " .. (e and e.name or ns.T("done")) .. (q.pending and " …" or ""))
     end
-    f.clearNew:SetShown(ns.storage == "bags" and not prices)
+    f.clearNew:SetShown(ns.storage == "bags" and not prices and not allAlts)
     f.sort.text:SetText(ns.Text("sort"))
     local sortFn = sorter()
-    f.sort:SetShown(type(sortFn) == "function")
+    f.sort:SetShown(type(sortFn) == "function" and not allAlts)
     local fullBank = GetNumBankSlots and select(2, GetNumBankSlots())
-    f.buyBank:SetShown(not API.ModernBank() and ns.storage == "bank" and ns.selected == ns.player and ns.state.bank and not prices and not fullBank)
+    local showBuyBank = not API.ModernBank() and ns.storage == "bank" and ns.selected == ns.player and ns.state.bank and not prices and not allAlts and not fullBank
+    f.buyBank:SetShown(showBuyBank)
     if f.buyBank:IsShown() and GetBankSlotCost then f.buyBank.text:SetText("+ " .. ns.Money(GetBankSlotCost())) end
+    f.sort:ClearAllPoints()
+    if f.clearNew:IsShown() then
+        f.sort:SetPoint("RIGHT", f.clearNew, "LEFT", -4, 0)
+    elseif showBuyBank then
+        f.sort:SetPoint("RIGHT", f.buyBank, "LEFT", -4, 0)
+    else
+        f.sort:SetPoint("BOTTOMRIGHT", -16, 10)
+    end
+    f.status:Show()
     local n, h, size, gap = 0, 0, ns.cfg.size, 4
     local width = layout.contentWidth
     if ns.content:GetWidth() ~= width then ns.content:SetWidth(width) end
@@ -1626,6 +1918,51 @@ function ns.Render(bagChange)
         end
         f.footer:SetText(ns.T("prices") .. " · " .. #catalog.rows .. " · " .. ns.market .. "   |cff8398a6" .. ns.Text("priceClickHint") .. "|r")
         for _, label in ipairs(ns.content.freeLabels or {}) do label:Hide() end
+    elseif allAlts then
+        ns.visiblePriceWaiting = nil
+        local headerCount, rowTop = 0, 0
+        local rowH, rowGap = 32, 3
+        for _, section in ipairs(model) do
+            headerCount = headerCount + 1
+            rowTop = rowTop + renderHeader(section, headerCount, 0, rowTop, width, 25) + 5
+            if not (ns.allCharCollapsed and ns.allCharCollapsed[section.charKey]) then
+                for _, e in ipairs(section.items) do
+                    n = n + 1
+                    local b = renderItem(e, n, 0, rowTop, width - 4, rowH, true)
+                    if b then
+                        b:SetScript("OnEnter", enterItem)
+                        b.count:SetText("")
+                        b.tag:SetText("")
+                        local qc = ITEM_QUALITY_COLORS and ITEM_QUALITY_COLORS[e.quality or 1]
+                        if qc then b.name:SetTextColor(qc.r, qc.g, qc.b, 1) end
+                        b.name:SetWidth(math.max(80, width - 256))
+                        if b.name.SetWordWrap then b.name:SetWordWrap(false) end
+                        if b.locBadge then
+                            local col = LOC_BADGE_COLORS[e.location] or "|cffcccccc"
+                            b.locBadge:ClearAllPoints()
+                            b.locBadge:SetPoint("RIGHT", b, "RIGHT", -138, 0)
+                            b.locBadge:SetWidth(64)
+                            b.locBadge:SetText(col .. "[" .. (e.locationText or e.location or "") .. "]|r")
+                            b.locBadge:Show()
+                        end
+                        local quote = ns.Price and ns.Price(e.id)
+                        local unit = type(quote) == "table" and tonumber(quote.unit) or nil
+                        local qtyTxt = (e.count or 1) > 1 and ("×" .. tostring(e.count)) or "×1"
+                        b.money:ClearAllPoints(); b.money:SetPoint("RIGHT", -8, 0); b.money:SetWidth(124); b.money:SetJustifyH("RIGHT")
+                        if unit and unit > 0 then
+                            b.money:SetText(qtyTxt .. "  " .. ns.MoneyShort(unit * (e.count or 1), 10))
+                        else
+                            b.money:SetText(qtyTxt)
+                        end
+                    end
+                    rowTop = rowTop + rowH + rowGap
+                end
+            end
+            rowTop = rowTop + 10
+        end
+        h = rowTop
+        for _, label in ipairs(ns.content.freeLabels or {}) do label:Hide() end
+        for i = 1, #(ns.content.emptySubHeaders or {}) do ns.content.emptySubHeaders[i]:Hide() end
     else
         ns.visiblePriceWaiting = nil
         if ns.cfg.view == "grid" or ns.cfg.view == "list" then
@@ -1707,7 +2044,7 @@ function ns.Render(bagChange)
     ns.laidOut = not prices
     f.emptyMessage:SetShown(n == 0 and (prices or #model == 0))
     if n == 0 then
-        f.emptyMessage:SetText(prices and (ns.T("prices") .. ": 0\n\n" .. (shared and ns.Text("ahShared") or ns.Auction.status or (job and (ns.T("scan") .. " …") or ns.Text("ahClosed")))) or (err and ns.Text("queryError") .. err or ns.T("empty")))
+        f.emptyMessage:SetText(prices and (ns.T("prices") .. ": 0\n\n" .. (shared and ns.Text("ahShared") or ns.Auction.status or (job and (ns.T("scan") .. " …") or ns.Text("ahClosed")))) or (err and ns.Text("queryError") .. err or (allAlts and ns.Text("buyNoResults") or ns.T("empty"))))
     end
 
     local desiredHeight = ns.cfg.windowHeight and (math.max(399, ns.cfg.windowHeight) + graphHeight)

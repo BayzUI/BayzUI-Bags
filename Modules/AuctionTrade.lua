@@ -4,7 +4,9 @@ local T = {}; ns.AuctionTrade = T
 local API = ns.API
 local Cart = ns.AuctionCart
 local ROW_H = 24
-local BUY_TOP = 30
+local PANEL_W = 364
+local INNER_W = PANEL_W - 24
+local MAX_RECENT = 4
 local state = { view = "browse", query = "", browse = {}, rows = {}, offset = 0 }
 local sell, purchase, pendingQuery, P, D
 local last = { key = nil, at = 0 }
@@ -56,7 +58,21 @@ function T.Send(fn)
     return ok
 end
 
-function T.Undercut(lowest)
+function T.IsLocalSellQuote(quote)
+    if type(quote) ~= "table" then return false end
+    if quote.community == true then return false end
+    local u = num(quote.unit or quote.price)
+    return u ~= nil and u > 0
+end
+
+function T.Undercut(lowest, quote)
+    if type(quote) == "table" and quote.community == true then return nil end
+    if type(lowest) == "table" then
+        if lowest.community == true then return nil end
+        lowest = num(lowest.unit or lowest.price)
+    end
+    lowest = num(lowest)
+    if not lowest or lowest <= 0 then return nil end
     if ns.cfg.ahUndercutMode == "percent" then
         return math.floor(lowest * (1 - (tonumber(ns.cfg.ahUndercutPercent) or 0) / 100))
     end
@@ -226,7 +242,7 @@ local function applySell(p)
         if floored then note = note .. " · " .. fmt("sellVendor", ns.MoneyShort(vendor)) end
     end
     local shown = price or priceAmount(f)
-    local avg = ns.History.Average(p.itemID, ns.History.TREND_DAYS, ns.History.Day())
+    local avg = ns.History.Average(p.itemID, ns.History.TREND_DAYS, ns.History.Day(), ns.ActiveMarket and ns.ActiveMarket() or ns.market)
     local warn = avg and shown and shown < avg * .7 and fmt("sellWarn", ns.MoneyShort(avg), math.floor((1 - shown / avg) * 100 + .5))
     if not p.announced and not p.fromSellList then
         say(itemName(p.itemID) .. ": " .. note)
@@ -270,6 +286,7 @@ function T.Sell(bag, slot, fromSellList)
     local okKey, itemKey = pcall(a.GetItemKeyFromItem, loc)
     sell = { bag = bag, slot = slot, itemID = C_Item.GetItemID and C_Item.GetItemID(loc), itemKey = okKey and itemKey or nil,
         commodity = commodity, frame = frame, fromSellList = fromSellList, started = now(), deadline = now() + 8 }
+    if T._sellEvents and not T._sellEvents:IsShown() then T._sellEvents:Show() end
     return true
 end
 local function sellTick()
@@ -310,10 +327,35 @@ local function keyInfo(itemKey)
     local ok, info = pcall(a.GetItemKeyInfo, itemKey)
     return ok and type(info) == "table" and info or nil
 end
+local function recentSearches()
+    if not ns.db then return {} end
+    if type(ns.db.ahRecentSearches) ~= "table" then ns.db.ahRecentSearches = {} end
+    return ns.db.ahRecentSearches
+end
+local function pushRecentSearch(text)
+    if type(text) ~= "string" or text == "" then return end
+    local list = recentSearches()
+    local lower = text:lower()
+    for i = #list, 1, -1 do
+        if type(list[i]) ~= "string" or list[i]:lower() == lower then
+            table.remove(list, i)
+        end
+    end
+    table.insert(list, 1, text)
+    while #list > MAX_RECENT do table.remove(list) end
+end
+local function removeRecentSearch(text)
+    local list = recentSearches()
+    for i = #list, 1, -1 do
+        if list[i] == text then table.remove(list, i) end
+    end
+end
 function T.Browse(text)
     text = (text or ""):match("^%s*(.-)%s*$")
     if text == "" then return end
     if not T.IsOpen() then say(ns.Text("ahNeedOpen")); return end
+    if ns.AuctionSellList and ns.AuctionSellList.HideList then ns.AuctionSellList.HideList() end
+    pushRecentSearch(text)
     T.ShowPanel(true)
     if P.search:GetText() ~= text then P.search:SetText(text) end
     state.view, state.query, state.browse, state.offset, state.waitBrowse = "browse", text, {}, 0, true
@@ -326,6 +368,7 @@ function T.Browse(text)
 end
 function T.Detail(itemKey, itemID, cartEntry)
     if not itemKey or not T.IsOpen() then return end
+    if ns.AuctionSellList and ns.AuctionSellList.HideList then ns.AuctionSellList.HideList() end
     T.ShowPanel(true)
     local info = keyInfo(itemKey)
     state.returnToCart = cartEntry ~= nil or
@@ -442,7 +485,9 @@ local function detailEvent(itemID, itemKey)
     end
     state.waitDetail = false
     local offer = availableOffer()
-    Cart.Observe(state.key, offer and offer.price)
+    if not (ns.IsNeutralAuction and ns.IsNeutralAuction()) then
+        Cart.Observe(state.key, offer and offer.price)
+    end
     T.SetStatus(#state.rows == 0 and ns.Text("buyNoResults") or nil)
     if #state.rows > 0 then T.UpdateEstimate() end
     T.RenderPanel()
@@ -481,15 +526,20 @@ local function updateDialog()
     local warn = ready and not enough and ns.Text("buyNoMoney") or ""
     if ready and enough then
         local H = ns.History
-        local avg = H and H.Average and H.Average(p.itemID, H.TREND_DAYS, H.Day())
+        local avg = H and H.Average and H.Average(p.itemID, H.TREND_DAYS, H.Day(), ns.ActiveMarket and ns.ActiveMarket() or ns.market)
         local unit = p.unit or p.total / math.max(1, p.qty)
         if avg and avg > 0 and unit > avg * 1.5 then
             warn = string.format(ns.Text("buyPricey"), ns.MoneyShort(avg), math.floor((unit / avg - 1) * 100 + .5))
         end
     end
     D.warn:SetText(warn)
-    D.buy:SetEnabled(enough and not p.sent)
-    D.buy:SetAlpha(enough and 1 or .4)
+    local canBuy = enough and not p.sent
+    if UI.Primary then
+        UI.Primary(D.buy, canBuy)
+    else
+        D.buy:SetEnabled(canBuy)
+        D.buy:SetAlpha(canBuy and 1 or .4)
+    end
     D.buy.text:SetText(ns.Text("buyConfirm")); D.cancel.text:SetText(ns.Text("buyCancel"))
     D.title:SetText(ns.Text("buyConfirmTitle"))
     D.title:SetTextColor(unpack(UI.Theme.accent))
@@ -499,22 +549,32 @@ local function createDialog()
     D = UI.Frame("Frame", "BayzUIBagsBuyConfirm", UIParent)
 
     D:Hide()
-    D:SetSize(340, 190); D:SetPoint("CENTER", 0, 120); D:SetFrameStrata("DIALOG"); D:SetToplevel(true)
+    D:SetSize(344, 194); D:SetPoint("CENTER", 0, 120); D:SetFrameStrata("DIALOG"); D:SetToplevel(true)
     D:EnableMouse(true); D:SetClampedToScreen(true)
     UI.Surface(D)
     if ns.Skin then ns.Skin.Window(D) end
+    D.headerBg = D:CreateTexture(nil, "BACKGROUND", nil, 1)
+    D.headerBg:SetPoint("TOPLEFT", 1, -1); D.headerBg:SetPoint("TOPRIGHT", -1, -1); D.headerBg:SetHeight(32)
+    if UI.Theme and UI.Theme.panel then D.headerBg:SetColorTexture(unpack(UI.Theme.panel))
+    else D.headerBg:SetColorTexture(.11, .15, .19, .96) end
     D.line = D:CreateTexture(nil, "ARTWORK"); D.line:SetPoint("TOPLEFT", 1, -32); D.line:SetPoint("TOPRIGHT", -1, -32)
     D.line:SetHeight(2); D.line:SetColorTexture(unpack(UI.Theme.accent))
-    D.title = UI.Label(D, "", 14); D.title:SetPoint("TOPLEFT", 14, -10)
+    D.title = UI.Label(D, "", 13, "outline"); D.title:SetPoint("TOPLEFT", 14, -10)
+    if ns.Skin and ns.Skin.Header then ns.Skin.Header(D, D.line, D.headerBg) end
+    if UI.CloseButton then
+        D.close = UI.CloseButton(D, function() D:Hide() end)
+        if D.close.ClearAllPoints then D.close:ClearAllPoints() end
+        D.close:SetPoint("TOPRIGHT", -6, -5); D.close:SetSize(22, 22)
+    end
     D.icon = D:CreateTexture(nil, "ARTWORK"); D.icon:SetSize(36, 36); D.icon:SetPoint("TOPLEFT", 14, -44)
     D.icon:SetTexCoord(.07, .93, .07, .93)
-    D.name = UI.Label(D, "", 13); D.name:SetPoint("TOPLEFT", 58, -46); D.name:SetWidth(266)
+    D.name = UI.Label(D, "", 13); D.name:SetPoint("TOPLEFT", 58, -46); D.name:SetWidth(270)
     D.qty = UI.Label(D, "", 12); D.qty:SetPoint("TOPLEFT", 58, -66)
-    D.unit = UI.Label(D, "", 12); D.unit:SetPoint("TOPLEFT", 14, -92); D.unit:SetWidth(312)
-    D.total = UI.Label(D, "", 14); D.total:SetPoint("TOPLEFT", 14, -114); D.total:SetWidth(312)
+    D.unit = UI.Label(D, "", 12); D.unit:SetPoint("TOPLEFT", 14, -92); D.unit:SetWidth(316)
+    D.total = UI.Label(D, "", 14); D.total:SetPoint("TOPLEFT", 14, -114); D.total:SetWidth(316)
     D.total:SetTextColor(1, .88, .55)
-    D.warn = UI.Label(D, "", 11); D.warn:SetPoint("TOPLEFT", 14, -136); D.warn:SetTextColor(unpack(UI.Theme.warn))
-    D.buy = UI.Button(D, "", 150, function()
+    D.warn = UI.Label(D, "", 11); D.warn:SetPoint("TOPLEFT", 14, -138); D.warn:SetWidth(316); D.warn:SetTextColor(unpack(UI.Theme.warn))
+    D.buy = UI.Button(D, "", 152, function()
         local p = purchase
         if not p or p.sent or not p.total or GetMoney() < p.total then return end
         local a = api()
@@ -527,10 +587,11 @@ local function createDialog()
         if not (ok and p.want and p.bought + 1 < p.want) then D:Hide() else updateDialog() end
     end)
     D.buy:SetPoint("BOTTOMLEFT", 14, 12)
-    D.cancel = UI.Button(D, "", 150, function() D:Hide() end)
+    D.cancel = UI.Button(D, "", 152, function() D:Hide() end)
     D.cancel:SetPoint("BOTTOMRIGHT", -14, 12)
     D:SetScript("OnHide", function() if purchase and not purchase.sent then cancelPurchase() end end)
-    if UISpecialFrames then UISpecialFrames[#UISpecialFrames + 1] = "BayzUIBagsBuyConfirm" end
+    if UI.AddSpecialFrame then UI.AddSpecialFrame("BayzUIBagsBuyConfirm")
+    elseif UISpecialFrames then UISpecialFrames[#UISpecialFrames + 1] = "BayzUIBagsBuyConfirm" end
 end
 local function openDialog(p)
     if purchase and not purchase.sent then cancelPurchase() end
@@ -650,20 +711,138 @@ local function saveCart(key, id, quantity, price, commodity, link)
     if entry then T.SetStatus(fmt("cartSaved", entry.name or itemName(entry.id), entry.quantity)) end
 end
 
+local function syncTooltipScanHost()
+    local tip = rawget(_G, "BayzUI_Tooltip")
+    if type(tip) == "table" and type(tip.SyncExternalScanHost) == "function" then
+        pcall(tip.SyncExternalScanHost, tip)
+    end
+end
+
+local function fmtScanCount(n)
+    local v = math.floor(tonumber(n) or 0)
+    local out = tostring(v)
+    while true do
+        local nextStr, k = out:gsub("^(%-?%d+)(%d%d%d)", "%1,%2")
+        out = nextStr
+        if k == 0 then break end
+    end
+    return out
+end
+
+local function fmtScanAge(ts)
+    ts = num(ts)
+    if not ts or ts <= 0 then return ns.Lang("기록 없음", "Never") end
+    local age = math.max(0, (GetServerTime and GetServerTime() or time()) - ts)
+    if age < 60 then return ns.Lang("방금", "just now") end
+    if age < 3600 then return math.floor(age / 60) .. ns.Lang("분 전", "m ago") end
+    if age < 86400 then return math.floor(age / 3600) .. ns.Lang("시간 전", "h ago") end
+    return math.floor(age / 86400) .. ns.Lang("일 전", "d ago")
+end
+
+local function readScanBarState()
+    local tip = rawget(_G, "BayzUI_Tooltip")
+    if type(tip) == "table" and type(tip.AuctionScanProgress) == "function" then
+        local ok, frac, label, st, cachedCount, lastScanAt, cdLeft, scanning = pcall(tip.AuctionScanProgress, tip)
+        if ok and type(label) == "string" then
+            return true, num(frac) or 0, label, st or "idle", num(cachedCount) or 0, num(lastScanAt), num(cdLeft) or 0, scanning and true or false
+        end
+    end
+    local AH = ns.Auction
+    local isNeutral = ns.IsNeutralAuction and ns.IsNeutralAuction() or false
+    local activeMkt = (ns.ActiveMarket and ns.ActiveMarket()) or ns.market
+    local market = ns.db and ns.db.markets and activeMkt and ns.db.markets[activeMkt]
+    local cached = 0
+    if market and type(market.items) == "table" then
+        for _ in pairs(market.items) do cached = cached + 1 end
+    end
+    local lastAt = market and (market.updatedTime or market.fullScan) or nil
+    local j = AH and AH.job
+    if j then
+        if j.reading and (j.count or 0) > 0 then
+            local frac = math.max(0, math.min(1, ((j.index or 1) - 1) / math.max(1, j.count)))
+            local pct = math.floor(frac * 100 + .5)
+            local lbl = string.format(ns.Lang("시세 읽는 중 %d%% · %s / %s", "Reading prices %d%% · %s / %s"),
+                pct, fmtScanCount((j.index or 1) - 1), fmtScanCount(j.count))
+            return false, frac, lbl, "active", cached, lastAt, 0, true
+        end
+        return false, 0, ns.Lang("경매장 자료를 받는 중…", "Waiting for auction data…"), "active", cached, lastAt, 0, true
+    end
+    return false, 0, isNeutral and ns.Lang("중립 경매장 시세 갱신", "Refresh neutral AH prices")
+        or ns.Lang("경매장 시세 갱신", "Refresh auction prices"), "idle", cached, lastAt, 0, false
+end
+
+local function paintScanBar()
+    if not (P and P.scanBar) then return false end
+    local sb = P.scanBar
+    local _, frac, label, st, cached, lastAt, cdLeft, scanning = readScanBarState()
+    sb._state, sb._cached, sb._lastAt, sb._cdLeft, sb._scanning, sb._label = st, cached, lastAt, cdLeft, scanning, label
+    if sb._tone ~= st then
+        sb._tone = st
+        local fr, fg, fb, fa
+        local sr, sg, sbCol
+        local lr, lg, lb = .94, .97, .99
+        if st == "active" then
+            fr, fg, fb, fa = .18, .44, .34, .92
+            sr, sg, sbCol = .46, .92, .66
+        elseif st == "done" then
+            fr, fg, fb, fa = .17, .45, .30, .88
+            sr, sg, sbCol = .38, .86, .58
+        elseif st == "cooldown" then
+            fr, fg, fb, fa = .14, .22, .30, .82
+            sr, sg, sbCol = .42, .56, .68
+            lr, lg, lb = .78, .85, .90
+        elseif st == "combat" then
+            fr, fg, fb, fa = .40, .26, .09, .86
+            sr, sg, sbCol = .98, .74, .32
+            lr, lg, lb = 1, .86, .48
+        else
+            fr, fg, fb, fa = .16, .34, .28, .78
+            sr, sg, sbCol = .56, .88, .50
+        end
+        sb.fill:SetColorTexture(fr, fg, fb, fa)
+        sb.fillEdge:SetColorTexture(sr, sg, sbCol, st == "active" and .82 or .48)
+        sb.stripe:SetColorTexture(sr, sg, sbCol, .95)
+        sb.label:SetTextColor(lr, lg, lb, 1)
+    end
+    local trackW = sb.trackWidth or (INNER_W - 8)
+    local w = st == "idle" and 0 or math.max(2, math.min(trackW, math.floor(trackW * frac + .5)))
+    if sb._fillW ~= w then
+        sb._fillW = w
+        if w <= 0 then
+            sb.fill:Hide(); sb.fillEdge:Hide()
+        else
+            sb.fill:SetWidth(w); sb.fill:Show()
+            sb.fillEdge:SetWidth(w); sb.fillEdge:Show()
+        end
+    end
+    if sb._lastText ~= label then
+        sb._lastText = label
+        sb.label:SetText(label)
+    end
+    return scanning or st == "cooldown" or st == "done"
+end
+
 local function changeBuyView(view)
-    if ns.AuctionSellList and ns.AuctionSellList.CloseList then ns.AuctionSellList.CloseList() end
+    if view ~= "sell" and ns.AuctionSellList and ns.AuctionSellList.HideList then
+        ns.AuctionSellList.HideList()
+    end
+    if view ~= "prices" and ns.AuctionSellList and ns.AuctionSellList.HidePricePane then
+        ns.AuctionSellList.HidePricePane()
+    end
     closeDialog()
     pendingQuery, state.autoDetail, state.waitBrowse, state.waitDetail = nil, nil, nil, nil
     state.view, state.offset, state.status = view, 0, nil
     T.RenderPanel()
 end
+function T.View() return state.view end
+function T.SetView(view) changeBuyView(view) end
 
 local function row(i)
     P.list = P.list or {}
     local b = P.list[i]
     if b then return b end
     local UI = ns.UI
-    b = UI.Button(P, "", 276, function(self, mouse)
+    b = UI.Button(P, "", INNER_W, function(self, mouse)
         if state.view == "cart" then
             local entry = self.cartEntry
             if not entry then return end
@@ -680,6 +859,7 @@ local function row(i)
             if mouse == "RightButton" then
                 local info = keyInfo(r.itemKey)
                 saveCart(r.itemKey, r.itemID, 1, not r.own and r.price or nil, info and info.isCommodity)
+                T.RenderPanel()
             else
                 T.Detail(r.itemKey, r.itemID)
             end
@@ -689,8 +869,8 @@ local function row(i)
     b:SetHeight(ROW_H - 2); b.text:Hide()
     UI.FlatRow(b)
     b.icon2 = b:CreateTexture(nil, "ARTWORK"); b.icon2:SetSize(16, 16); b.icon2:SetPoint("LEFT", 4, 0); b.icon2:SetTexCoord(.07, .93, .07, .93)
-    b.left = UI.Label(b, "", 11); b.left:SetPoint("LEFT", 24, 0); b.left:SetWidth(130); if b.left.SetWordWrap then b.left:SetWordWrap(false) end
-    b.mid = UI.Label(b, "", 10); b.mid:SetPoint("LEFT", 150, 0); b.mid:SetWidth(40); b.mid:SetJustifyH("RIGHT")
+    b.left = UI.Label(b, "", 11); b.left:SetPoint("LEFT", 24, 0); b.left:SetWidth(150); if b.left.SetWordWrap then b.left:SetWordWrap(false) end
+    b.mid = UI.Label(b, "", 10); b.mid:SetPoint("LEFT", 176, 0); b.mid:SetWidth(44); b.mid:SetJustifyH("RIGHT")
     b.mid:SetTextColor(unpack(UI.Theme.muted))
     b.right = UI.Label(b, "", 11); b.right:SetPoint("RIGHT", -8, 0); b.right:SetWidth(84); b.right:SetJustifyH("RIGHT")
     b:HookScript("OnEnter", function(self)
@@ -724,73 +904,166 @@ end
 function T.RenderPanel()
     if not P or not P:IsShown() then return end
     local UI = ns.UI
-    P.title:SetText(ns.Text("buyTitle"))
+    local isNeutral = ns.IsNeutralAuction and ns.IsNeutralAuction() or false
+    if isNeutral then
+        P.title:SetText(ns.Text("ahHelperTitle") .. "  |cffffd166[" .. ns.Text("ahNeutralBadge") .. "]|r")
+    else
+        P.title:SetText(ns.Text("ahHelperTitle"))
+    end
     P.go.text:SetText(ns.T("search"))
     P.back.text:SetText("← " .. ns.Text("buyBack"))
     P.qtyLabel:SetText(ns.Text("buyQty"))
+    if P.showPriceBtn then P.showPriceBtn.text:SetText(ns.T("prices")) end
+    paintScanBar()
+    local sellView = state.view == "sell"
+    local priceView = state.view == "prices"
     local detail = state.view == "detail"
     local cart = state.view == "cart"
-    local list = cart and Cart.Entries() or (detail and state.rows or state.browse)
-    P.buyTab.text:SetText(ns.Text("cartBuyTab")); UI.Selected(P.buyTab, not cart)
-    P.cartTab.text:SetText(ns.Text("cartTitle")); UI.Selected(P.cartTab, cart)
+    local cartEntries = Cart.Entries()
+    P.buyTab.text:SetText(ns.Text("cartBuyTab")); UI.Selected(P.buyTab, not sellView and not cart and not priceView)
+    P.sellTab.text:SetText(ns.Text("ahSellTab")); UI.Selected(P.sellTab, sellView)
+    local cartTabLabel = ns.Text("ahCartTab")
+    if #cartEntries > 0 then cartTabLabel = cartTabLabel .. " (" .. #cartEntries .. ")" end
+    P.cartTab.text:SetText(cartTabLabel); UI.Selected(P.cartTab, cart)
+    if P.priceTab then
+        P.priceTab.text:SetText(ns.T("prices")); UI.Selected(P.priceTab, priceView)
+    end
+
+    if sellView or priceView then
+        P.search:Hide(); P.go:Hide(); P.back:Hide(); P.addCart:Hide()
+        if P.showPriceBtn then P.showPriceBtn:Hide() end
+        P.qtyLabel:Hide(); P.qty:Hide(); P.cheapest:Hide(); P.shiftHint:Hide()
+        P.itemLabel:Hide(); P.cartClear:Hide(); P.cartSummary:Hide(); P.footLine:Hide()
+        P.columnBand:Hide()
+        if P.columnBand.line then P.columnBand.line:Hide() end
+        P.headLeft:Hide(); P.headMid:Hide(); P.headRight:Hide(); P.status:Hide()
+        for _, rb in ipairs(P.recentBtns or {}) do rb:Hide() end
+        for _, b in ipairs(P.list or {}) do b:Hide() end
+        P.__scrollTotal = 0
+        if P.scrollBar then P.scrollBar:Hide() end
+        if sellView then
+            if ns.AuctionSellList and ns.AuctionSellList.HidePricePane then ns.AuctionSellList.HidePricePane() end
+            if ns.AuctionSellList and ns.AuctionSellList.ShowList then ns.AuctionSellList.ShowList() end
+        else
+            if ns.AuctionSellList and ns.AuctionSellList.HideList then ns.AuctionSellList.HideList() end
+            if ns.AuctionSellList and ns.AuctionSellList.ShowPricePane then ns.AuctionSellList.ShowPricePane() end
+        end
+        return
+    end
+    if ns.AuctionSellList and ns.AuctionSellList.HideList then ns.AuctionSellList.HideList() end
+    if ns.AuctionSellList and ns.AuctionSellList.HidePricePane then ns.AuctionSellList.HidePricePane() end
+
+    local list = cart and cartEntries or (detail and state.rows or state.browse)
+    local recent = (not cart and not detail) and recentSearches() or {}
+    local showRecent = (not cart and not detail) and #recent > 0
+    if showRecent then
+        local chipCount = math.min(MAX_RECENT, #recent)
+        local gap = 4
+        local chipW = math.floor((INNER_W - gap * (chipCount - 1)) / chipCount)
+        for i = 1, MAX_RECENT do
+            local rb = P.recentBtns[i]
+            local term = recent[i]
+            if term then
+                rb.term = term
+                rb:ClearAllPoints()
+                rb:SetPoint("TOPLEFT", 12 + (i - 1) * (chipW + gap), -129)
+                rb:SetWidth(chipW)
+                rb.text:SetWidth(chipW - 8)
+                rb.text:SetText(term)
+                rb:Show()
+            else
+                rb.term = nil
+                rb:Hide()
+            end
+        end
+    else
+        for _, rb in ipairs(P.recentBtns or {}) do rb:Hide() end
+    end
+
     P.addCart.text:SetText(ns.Text("cartAdd")); P.addCart:SetShown(detail)
+    if P.showPriceBtn then P.showPriceBtn:SetShown(detail) end
     P.search:SetShown(not cart); P.go:SetShown(not cart)
     P.back:SetShown(detail)
     P.qtyLabel:SetShown(detail); P.qty:SetShown(detail)
     P.shiftHint:Hide()
     P.cheapest:SetShown(detail); P.cheapest.text:SetText(ns.Text("buyCheapestBtn"))
     if detail then UI.Primary(P.cheapest, #state.rows > 0) end
+    P.cartClear.text:SetText(ns.Text("cartClear"))
+    P.cartClear:SetShown(cart and #list > 0)
+
+    P.itemLabel:Show()
     P.itemLabel:ClearAllPoints()
     if detail then
-        P.itemLabel:SetPoint("LEFT", P.back, "RIGHT", 8, 0)
+        P.itemLabel:SetPoint("LEFT", P.back, "RIGHT", 6, 0)
+        P.itemLabel:SetPoint("RIGHT", P.showPriceBtn or P.addCart, "LEFT", -6, 0)
         P.itemLabel:SetText(itemName(state.itemID) .. (state.total and state.total > 0 and ("  |cffa7b9c5×" .. state.total .. "|r") or ""))
+    elseif cart then
+        P.itemLabel:SetPoint("TOPLEFT", 12, -103)
+        P.itemLabel:SetWidth(#list > 0 and 220 or INNER_W)
+        P.itemLabel:SetText(fmt("cartTotal", #list))
     else
-        P.itemLabel:SetPoint("TOPLEFT", 12, cart and -76 or (-74 - BUY_TOP))
-        P.itemLabel:SetText(cart and fmt("cartTotal", #list)
-            or (state.query ~= "" and (state.query .. "  |cffa7b9c5" .. #state.browse .. "|r") or ns.Text("buyIntro")))
+        local infoY = showRecent and -155 or -131
+        P.itemLabel:SetPoint("TOPLEFT", 12, infoY)
+        P.itemLabel:SetWidth(INNER_W)
+        P.itemLabel:SetText(state.query ~= "" and (state.query .. "  |cffa7b9c5" .. #state.browse .. "|r") or ns.Text("buyIntro"))
     end
+
+    local head = cart and -126 or (detail and -184 or (showRecent and -174 or -150))
+    P.columnBand:Show()
+    if P.columnBand.line then P.columnBand.line:Show() end
+    P.headLeft:Show(); P.headMid:Show(); P.headRight:Show(); P.status:Show()
     P.headLeft:SetText(detail and ns.Text("buyUnit") or ns.T("name"))
     P.headMid:SetText(ns.Text(cart and "cartSavedUnit" or "buyQty"))
     P.headRight:SetText(ns.Text(cart and "cartRecentUnit" or (detail and "buySeller" or "buyUnit")))
-    local head = cart and -100 or (-127 - BUY_TOP)
+    P.columnBand:ClearAllPoints()
     P.columnBand:SetPoint("TOPLEFT", 12, head); P.columnBand:SetPoint("TOPRIGHT", -12, head)
-    P.headLeft:SetPoint("TOPLEFT", 18, head - 5)
-    P.headMid:SetPoint("TOPLEFT", 150, head - 5); P.headMid:SetWidth(cart and 66 or 52)
-    P.headRight:SetPoint("TOPRIGHT", -18, head - 5)
+    P.headLeft:ClearAllPoints(); P.headLeft:SetPoint("TOPLEFT", 18, head - 5)
+    P.headMid:ClearAllPoints()
+    P.headMid:SetPoint("TOPLEFT", cart and 188 or (detail and 144 or 202), head - 5)
+    P.headMid:SetWidth(cart and 66 or 48)
+    P.headRight:ClearAllPoints(); P.headRight:SetPoint("TOPRIGHT", -18, head - 5)
+
+    local footerH = cart and 46 or 30
+    P.footLine:SetShown(cart)
     local rowTop = head - 21
-    local count = math.max(1, math.floor((P:GetHeight() + rowTop - 28) / ROW_H))
+    local count = math.max(1, math.floor((P:GetHeight() + rowTop - footerH) / ROW_H))
     state.offset = math.max(0, math.min(state.offset, math.max(0, #list - count)))
+    local hasBar = #list > count
+    local rowW = P:GetWidth() - (hasBar and 31 or 24)
     for i = 1, count do
         local b = row(i)
         local index = state.offset + i
         local r = list[index]
         if r then
             b.index, b.cartEntry = index, cart and r or nil
-            b:ClearAllPoints(); b:SetPoint("TOPLEFT", 12, rowTop - (i - 1) * ROW_H); b:SetWidth(P:GetWidth() - (#list > count and 31 or 24))
+            b:ClearAllPoints(); b:SetPoint("TOPLEFT", 12, rowTop - (i - 1) * ROW_H); b:SetWidth(rowW)
             b.mid:ClearAllPoints()
-            b.mid:SetPoint("LEFT", cart and 142 or 150, 0)
-            b.mid:SetWidth(cart and 64 or 40)
-            b.left:SetWidth(cart and 117 or 130)
             b.right:SetTextColor(unpack(UI.Theme.text))
             if cart then
                 b.icon2:SetTexture(itemIcon(r.id)); b.icon2:Show()
-                b.left:ClearAllPoints(); b.left:SetPoint("LEFT", 24, 0)
+                b.left:ClearAllPoints(); b.left:SetPoint("LEFT", 24, 0); b.left:SetWidth(math.max(90, rowW - 176))
+                b.mid:SetPoint("LEFT", rowW - 150, 0); b.mid:SetWidth(64)
+                b.right:SetWidth(78)
                 b.left:SetText((r.name or itemName(r.id)) .. " ×" .. r.quantity)
-                local recent = Cart.Recent(r)
+                local recentUnit = Cart.Recent(r)
                 b.mid:SetText(r.savedPrice and ns.MoneyShort(r.savedPrice, 10) or "—")
-                local prefix = recent and r.savedPrice and recent ~= r.savedPrice
-                    and (recent < r.savedPrice and "|cff7ddc8a↓ " or "|cffffb56d↑ ") or ""
-                b.right:SetText(recent and (prefix .. ns.MoneyShort(recent, 10) .. (prefix ~= "" and "|r" or "")) or "—")
+                local prefix = recentUnit and r.savedPrice and recentUnit ~= r.savedPrice
+                    and (recentUnit < r.savedPrice and "|cff7ddc8a↓ " or "|cffffb56d↑ ") or ""
+                b.right:SetText(recentUnit and (prefix .. ns.MoneyShort(recentUnit, 10) .. (prefix ~= "" and "|r" or "")) or "—")
             elseif detail then
                 b.icon2:Hide()
-                b.left:ClearAllPoints(); b.left:SetPoint("LEFT", 6, 0)
+                b.left:ClearAllPoints(); b.left:SetPoint("LEFT", 6, 0); b.left:SetWidth(124)
+                b.mid:SetPoint("LEFT", 132, 0); b.mid:SetWidth(44)
+                b.right:SetWidth(math.max(80, rowW - 186))
                 b.left:SetText(ns.MoneyShort(r.price))
                 b.mid:SetText(r.qty)
                 b.right:SetText(r.own and ("|cff7ddc8a" .. ns.Text("buyOwnShort") .. "|r") or (r.owner or ""))
             else
                 local info = keyInfo(r.itemKey)
                 b.icon2:SetTexture((info and info.iconFileID) or itemIcon(r.itemID)); b.icon2:Show()
-                b.left:ClearAllPoints(); b.left:SetPoint("LEFT", 24, 0)
+                b.left:ClearAllPoints(); b.left:SetPoint("LEFT", 24, 0); b.left:SetWidth(math.max(100, rowW - 160))
+                b.mid:SetPoint("LEFT", rowW - 134, 0); b.mid:SetWidth(42)
+                b.right:SetWidth(84)
                 local q = info and num(info.quality)
                 local color = q and ITEM_QUALITY_COLORS and ITEM_QUALITY_COLORS[q]
                 local name = (info and plainName(info.itemName)) or itemName(r.itemID)
@@ -804,79 +1077,260 @@ function T.RenderPanel()
     for i = count + 1, #(P.list or {}) do P.list[i]:Hide() end
     P.__scrollVisible, P.__scrollTotal = count, #list
     if P.scrollBar then
-        P.scrollBar:SetBounds(rowTop, 28, -3)
+        P.scrollBar:SetBounds(rowTop, footerH, -3)
         P.scrollBar:Sync()
     end
-    P.status:SetText(cart and (#list == 0 and ns.Text("cartEmpty") or ns.Text("cartRowHint")) or (state.status or ""))
+    if cart then
+        local totalEst = 0
+        for _, entry in ipairs(list) do
+            local unit = Cart.Recent(entry) or entry.savedPrice
+            if unit and unit > 0 then totalEst = totalEst + unit * (entry.quantity or 1) end
+        end
+        P.cartSummary:SetShown(#list > 0)
+        if #list > 0 then
+            P.cartSummary:SetText(totalEst > 0 and fmt("cartEstFooter", #list, ns.MoneyShort(totalEst)) or fmt("cartEstNoPrice", #list))
+        end
+        P.status:SetText(#list == 0 and ns.Text("cartEmpty") or ns.Text("cartRowHint"))
+    else
+        P.cartSummary:Hide()
+        P.status:SetText(state.status or (isNeutral and ("|cffffd166" .. ns.Text("ahNeutralNotice") .. "|r") or ""))
+    end
 end
 function T.CreatePanel()
     local UI = ns.UI
     local ah = ahFrame()
     P = UI.Frame("Frame", "BayzUIBagsAuctionPanel", UIParent)
-    P:SetSize(310, 520); P:EnableMouse(true); P:SetClampedToScreen(true)
+    P:SetSize(PANEL_W, 520); P:EnableMouse(true); P:SetClampedToScreen(true)
     UI.Surface(P)
     if ns.Skin then ns.Skin.Window(P) end
+    P.headerBg = P:CreateTexture(nil, "BACKGROUND", nil, 1)
+    P.headerBg:SetPoint("TOPLEFT", 1, -1); P.headerBg:SetPoint("TOPRIGHT", -1, -1); P.headerBg:SetHeight(33)
+    P.headerBg:SetColorTexture(unpack(UI.Theme.panel))
     P.brand = P:CreateTexture(nil, "ARTWORK"); P.brand:SetSize(20, 20); P.brand:SetPoint("TOPLEFT", 10, -7)
     P.brand:SetTexture("Interface\\AddOns\\BayzUI-Bags\\Media\\Icon")
-    P.title = UI.Label(P, "", 13); P.title:SetPoint("TOPLEFT", 36, -11); P.title:SetTextColor(unpack(UI.Theme.accent))
+    P.title = UI.Label(P, "", 13, "outline"); P.title:SetPoint("TOPLEFT", 35, -10)
+    P.title:SetTextColor(unpack(UI.Theme.accent))
+    if P.title.SetWordWrap then P.title:SetWordWrap(false) end
     P.line = P:CreateTexture(nil, "ARTWORK"); P.line:SetPoint("TOPLEFT", 1, -33); P.line:SetPoint("TOPRIGHT", -1, -33)
     P.line:SetHeight(2); P.line:SetColorTexture(unpack(UI.Theme.accent))
+    if ns.Skin and ns.Skin.Header then ns.Skin.Header(P, P.line, P.headerBg) end
     P.close = UI.CloseButton(P, function() P.dismissed = true; P:Hide() end)
     P.close:ClearAllPoints(); P.close:SetPoint("TOPRIGHT", -6, -5); P.close:SetSize(22, 22)
-    P.buyTab = UI.Button(P, "", 78, function() changeBuyView("browse") end)
-    P.buyTab:SetPoint("TOPLEFT", 12, -41); P.buyTab:SetHeight(22)
-    P.cartTab = UI.Button(P, "", 92, function() changeBuyView("cart") end)
-    P.cartTab:SetPoint("LEFT", P.buyTab, "RIGHT", 6, 0); P.cartTab:SetHeight(22)
-    P.addCart = UI.Button(P, "", 103, function()
+    P.title:SetPoint("RIGHT", P.close, "LEFT", -6, 0)
+
+    local sb = UI.Frame("Button", "BayzUIBagsAuctionScanBar", P)
+    sb:SetSize(INNER_W, 24)
+    sb:SetPoint("TOPLEFT", 12, -39)
+    sb:EnableMouse(true)
+    sb:RegisterForClicks("LeftButtonUp", "RightButtonUp")
+    UI.Surface(sb, .062, .086, .112, .96)
+    sb.stripe = sb:CreateTexture(nil, "ARTWORK")
+    sb.stripe:SetPoint("TOPLEFT", 1, -1); sb.stripe:SetPoint("BOTTOMLEFT", 1, 1); sb.stripe:SetWidth(3)
+    sb.stripe:SetColorTexture(.56, .88, .50, .95)
+    sb.track = sb:CreateTexture(nil, "BORDER")
+    sb.track:SetPoint("TOPLEFT", 5, -2); sb.track:SetPoint("BOTTOMRIGHT", -2, 2)
+    sb.track:SetColorTexture(.043, .059, .078, .95)
+    sb.trackWidth = INNER_W - 7
+    sb.fill = sb:CreateTexture(nil, "ARTWORK")
+    sb.fill:SetPoint("TOPLEFT", sb.track, "TOPLEFT", 0, 0)
+    sb.fill:SetPoint("BOTTOMLEFT", sb.track, "BOTTOMLEFT", 0, 0)
+    sb.fill:SetWidth(1); sb.fill:Hide()
+    sb.fillEdge = sb:CreateTexture(nil, "ARTWORK", nil, 2)
+    sb.fillEdge:SetPoint("TOPLEFT", sb.fill, "TOPLEFT", 0, 0)
+    sb.fillEdge:SetHeight(1); sb.fillEdge:Hide()
+    local sbGlow = sb:CreateTexture(nil, "HIGHLIGHT")
+    sbGlow:SetAllPoints(sb.track); sbGlow:SetColorTexture(1, 1, 1, .09)
+    sb.label = UI.Label(sb, "", 11, "outline")
+    sb.label:SetPoint("LEFT", sb.track, "LEFT", 8, 0)
+    sb.label:SetPoint("RIGHT", sb.track, "RIGHT", -8, 0)
+    sb.label:SetJustifyH("CENTER"); sb.label:SetJustifyV("MIDDLE")
+    if sb.label.SetWordWrap then sb.label:SetWordWrap(false) end
+    sb:SetScript("OnClick", function(_, mouse)
+        local tip = rawget(_G, "BayzUI_Tooltip")
+        local useTip = type(tip) == "table" and type(tip.BeginAuctionHousePriceScan) == "function"
+        if mouse == "RightButton" then
+            if useTip and type(tip.StopAuctionHousePriceScan) == "function" then
+                pcall(tip.StopAuctionHousePriceScan, tip, false)
+            elseif ns.Auction and ns.Auction.job and ns.Auction.Stop then
+                ns.Auction.Stop()
+            end
+            paintScanBar()
+            return
+        end
+        if not T.IsOpen() then return end
+        if useTip then
+            if not sb._scanning then pcall(tip.BeginAuctionHousePriceScan, tip, false) end
+        elseif ns.Auction and ns.Auction.Start and not ns.Auction.job then
+            ns.Auction.Start("full")
+        end
+        paintScanBar()
+    end)
+    sb:SetScript("OnEnter", function(self)
+        paintScanBar()
+        local isNeutral = ns.IsNeutralAuction and ns.IsNeutralAuction() or false
+        GameTooltip:SetOwner(self, "ANCHOR_TOP")
+        GameTooltip:SetText(isNeutral and ns.Lang("BayzUI 중립 경매장 시세 수집", "BayzUI Neutral AH Price Scanner")
+            or ns.Lang("BayzUI 경매장 시세 수집", "BayzUI Auction Price Scanner"), .64, .88, .38)
+        GameTooltip:AddLine(self._label or "", .94, .97, .99, true)
+        if isNeutral then
+            GameTooltip:AddLine(ns.Lang("무법항·가젯잔·눈망루 마을 시세는 진영 경매장과 분리 관리됩니다.",
+                "Booty Bay / Gadgetzan / Everlook prices are stored separately from faction AH."), 1, .84, .42, true)
+        end
+        GameTooltip:AddDoubleLine(ns.Lang("저장된 품목", "Cached items"), fmtScanCount(self._cached or 0) .. ns.Lang("개", ""), .69, .78, .84, 1, 1, 1)
+        GameTooltip:AddDoubleLine(ns.Lang("최근 전체 수집", "Last full scan"), fmtScanAge(self._lastAt), .69, .78, .84, .92, .95, .98)
+        local left = self._cdLeft or 0
+        if left > 0 then
+            GameTooltip:AddDoubleLine(ns.Lang("재사용 대기", "Cooldown"), string.format("%d:%02d", math.floor(left / 60), left % 60), .69, .78, .84, 1, .82, .42)
+        else
+            GameTooltip:AddDoubleLine(ns.Lang("전체 수집 상태", "Full scan status"), ns.Lang("지금 가능 (15분 주기)", "Ready (15m cooldown)"), .69, .78, .84, .55, .92, .58)
+        end
+        if self._scanning then
+            GameTooltip:AddLine(ns.Lang("우클릭: 진행 중인 시세 수집 중단", "Right-Click: Stop current scan"), 1, .72, .42, true)
+        else
+            GameTooltip:AddLine(ns.Lang("좌클릭: 경매장 전체 시세 갱신", "Left-Click: Refresh all auction prices"), .76, .84, .88, true)
+        end
+        GameTooltip:Show()
+    end)
+    sb:SetScript("OnLeave", function() GameTooltip:Hide() end)
+    P.scanBar = sb
+    P.scanHost = true
+    P.RefreshScanBar = paintScanBar
+
+    P.buyTab = UI.Button(P, "", 76, function() changeBuyView("browse") end)
+    P.buyTab:SetPoint("TOPLEFT", 12, -69); P.buyTab:SetHeight(24)
+    P.sellTab = UI.Button(P, "", 76, function() changeBuyView("sell") end)
+    P.sellTab:SetPoint("LEFT", P.buyTab, "RIGHT", 4, 0); P.sellTab:SetHeight(24)
+    P.cartTab = UI.Button(P, "", 104, function() changeBuyView("cart") end)
+    P.cartTab:SetPoint("LEFT", P.sellTab, "RIGHT", 4, 0); P.cartTab:SetHeight(24)
+    P.priceTab = UI.Button(P, "", 72, function() changeBuyView("prices") end)
+    P.priceTab:SetPoint("LEFT", P.cartTab, "RIGHT", 4, 0); P.priceTab:SetHeight(24)
+    P.priceToggle = P.priceTab
+    P.tabs = { buy = P.buyTab, sell = P.sellTab, cart = P.cartTab, prices = P.priceTab }
+
+    P.search = UI.Edit(P, INNER_W - 82, 24); P.search:SetPoint("TOPLEFT", 12, -100)
+    P.search:SetScript("OnEnterPressed", function(self) self:ClearFocus(); T.Browse(self:GetText()) end)
+    P.go = UI.Button(P, "", 76, function() P.search:ClearFocus(); T.Browse(P.search:GetText()) end)
+    P.go:SetPoint("LEFT", P.search, "RIGHT", 6, 0); P.go:SetHeight(24)
+
+    P.recentBtns = {}
+    for i = 1, MAX_RECENT do
+        local rb = UI.Button(P, "", 74, function(self, mouse)
+            if not self.term then return end
+            if mouse == "RightButton" then
+                removeRecentSearch(self.term)
+                GameTooltip:Hide()
+                T.RenderPanel()
+            else
+                P.search:ClearFocus()
+                T.Browse(self.term)
+            end
+        end)
+        rb:RegisterForClicks("LeftButtonUp", "RightButtonUp")
+        rb:SetHeight(20)
+        if UI.ApplyFont then UI.ApplyFont(rb.text, "none", 10) end
+        if rb.text.SetWordWrap then rb.text:SetWordWrap(false) end
+        rb:HookScript("OnEnter", function(self)
+            if not self.term then return end
+            GameTooltip:SetOwner(self, "ANCHOR_TOP")
+            GameTooltip:SetText(self.term, 1, .88, .55)
+            GameTooltip:AddLine(ns.Text("buyRecentRemoveHint"), .65, .72, .78, true)
+            GameTooltip:Show()
+        end)
+        rb:HookScript("OnLeave", function() GameTooltip:Hide() end)
+        rb:Hide()
+        P.recentBtns[i] = rb
+    end
+
+    P.back = UI.Button(P, "", 60, function()
+        changeBuyView(state.returnToCart and "cart" or "browse")
+    end)
+    P.back:SetPoint("TOPLEFT", 12, -130); P.back:SetHeight(22)
+    P.addCart = UI.Button(P, "", 90, function()
         if state.view ~= "detail" then return end
         local offer = availableOffer()
         saveCart(state.key, state.itemID, P.qty:GetText(), offer and offer.price, state.commodity, offer and offer.link)
+        T.RenderPanel()
     end)
-    P.addCart:SetPoint("TOPRIGHT", -12, -41); P.addCart:SetHeight(22)
-    P.search = UI.Edit(P, 200); P.search:SetPoint("TOPLEFT", 12, -42 - BUY_TOP)
-    P.search:SetScript("OnEnterPressed", function(self) self:ClearFocus(); T.Browse(self:GetText()) end)
-    P.go = UI.Button(P, "", 76, function() P.search:ClearFocus(); T.Browse(P.search:GetText()) end)
-    P.go:SetPoint("LEFT", P.search, "RIGHT", 6, 0)
-    P.back = UI.Button(P, "", 74, function()
-        changeBuyView(state.returnToCart and "cart" or "browse")
+    P.addCart:SetPoint("TOPRIGHT", -12, -130); P.addCart:SetHeight(22)
+    P.showPriceBtn = UI.Button(P, "", 48, function()
+        if state.view ~= "detail" or not state.itemID then return end
+        if ns.AuctionSellList and ns.AuctionSellList.ShowPricesFor then
+            ns.AuctionSellList.ShowPricesFor(state.itemID)
+        else
+            changeBuyView("prices")
+        end
     end)
-    P.back:SetPoint("TOPLEFT", 12, -72 - BUY_TOP); P.back:SetHeight(22)
+    P.showPriceBtn:SetPoint("RIGHT", P.addCart, "LEFT", -4, 0); P.showPriceBtn:SetHeight(22)
+    P.showPriceBtn:Hide()
     P.itemLabel = UI.Label(P, "", 12); P.itemLabel:SetWidth(200); if P.itemLabel.SetWordWrap then P.itemLabel:SetWordWrap(false) end
-    P.qtyLabel = UI.Label(P, "", 11); P.qtyLabel:SetPoint("TOPLEFT", 14, -106 - BUY_TOP)
-    P.qty = UI.Edit(P, 56, 22); P.qty:SetPoint("TOPLEFT", 64, -100 - BUY_TOP); P.qty:SetNumeric(true); P.qty:SetText("1")
+    P.qtyLabel = UI.Label(P, "", 11); P.qtyLabel:SetPoint("TOPLEFT", 14, -161)
+    P.qty = UI.Edit(P, 54, 22); P.qty:SetPoint("TOPLEFT", 60, -156); P.qty:SetNumeric(true); P.qty:SetText("1")
     P.qty:SetScript("OnEnterPressed", function(self) self:ClearFocus() end)
     P.qty:SetScript("OnTextChanged", function(_, user) if user then T.UpdateEstimate() end end)
-    P.cheapest = UI.Button(P, "", 150, function() P.qty:ClearFocus(); T.BuyCheapest() end)
+    P.cheapest = UI.Button(P, "", INNER_W - 110, function() P.qty:ClearFocus(); T.BuyCheapest() end)
     P.cheapest:SetPoint("LEFT", P.qty, "RIGHT", 8, 0); P.cheapest:SetHeight(22)
     P.shiftHint = UI.Label(P, "", 10); P.shiftHint:SetPoint("LEFT", P.qty, "RIGHT", 8, 0); P.shiftHint:SetWidth(170)
     P.shiftHint:SetTextColor(unpack(UI.Theme.muted))
-    P.columnBand = UI.HeadBand(P, -127 - BUY_TOP)
+
+    P.cartClear = UI.Button(P, "", 96, function()
+        Cart.Clear()
+        T.RenderPanel()
+    end)
+    P.cartClear:SetPoint("TOPRIGHT", -12, -100); P.cartClear:SetHeight(22)
+    if ns.Skin then ns.Skin.Button(P.cartClear, "red") end
+    P.cartClear:Hide()
+
+    P.columnBand = UI.HeadBand(P, -150)
     P.headLeft = UI.Label(P, "", 10); P.headLeft:SetTextColor(unpack(UI.Theme.muted))
     P.headMid = UI.Label(P, "", 10); P.headMid:SetJustifyH("RIGHT")
     P.headMid:SetTextColor(unpack(UI.Theme.muted))
     P.headRight = UI.Label(P, "", 10); P.headRight:SetJustifyH("RIGHT")
     P.headRight:SetTextColor(unpack(UI.Theme.muted))
-    P.status = UI.Label(P, "", 11); P.status:SetPoint("BOTTOMLEFT", 12, 10); P.status:SetWidth(286)
+
+    P.footLine = P:CreateTexture(nil, "BORDER"); P.footLine:SetHeight(1)
+    P.footLine:SetPoint("BOTTOMLEFT", 12, 42); P.footLine:SetPoint("BOTTOMRIGHT", -12, 42)
+    P.footLine:SetColorTexture(UI.Theme.border[1], UI.Theme.border[2], UI.Theme.border[3], .9)
+    P.footLine:Hide()
+    P.cartSummary = UI.Label(P, "", 11); P.cartSummary:SetPoint("BOTTOMLEFT", 12, 24); P.cartSummary:SetWidth(INNER_W)
+    P.cartSummary:SetTextColor(1, .88, .55, 1)
+    if P.cartSummary.SetWordWrap then P.cartSummary:SetWordWrap(false) end
+    P.cartSummary:Hide()
+
+    P.status = UI.Label(P, "", 10); P.status:SetPoint("BOTTOMLEFT", 12, 8); P.status:SetWidth(INNER_W)
     P.status:SetJustifyV("BOTTOM"); P.status:SetTextColor(unpack(UI.Theme.muted))
     P:EnableMouseWheel(true)
     P:SetScript("OnMouseWheel", function(_, delta)
+        if state.view == "sell" or state.view == "prices" then return end
         state.offset = math.max(0, state.offset - delta * 3); T.RenderPanel()
     end)
     if ns.GamePad and ns.GamePad.AttachRowListBar then
         P.scrollBar = ns.GamePad.AttachRowListBar(P, {
-            topOffset = -148, bottomOffset = 28, rightOffset = -3, color = UI.Theme.accent,
+            topOffset = -176, bottomOffset = 30, rightOffset = -3, color = UI.Theme.accent,
             getState = function() return state.offset, P.__scrollVisible or 1, P.__scrollTotal or 0 end,
             setOffset = function(v) state.offset = v; T.RenderPanel() end,
         })
     end
-    P:SetScript("OnShow", function() T.RenderPanel() end)
+    P:SetScript("OnShow", function()
+        syncTooltipScanHost()
+        T.RenderPanel()
+    end)
+    P:SetScript("OnHide", function()
+        syncTooltipScanHost()
+    end)
     local elapsed, revision = 0, nil
     P:SetScript("OnUpdate", function(_, dt)
-        if state.view ~= "cart" or not ns.Auction then return end
         elapsed = elapsed + dt
-        if elapsed < 1 then return end
+        local fast = P.scanBar and P.scanBar._scanning
+        if elapsed < (fast and .15 or 1) then return end
         elapsed = 0
-        if revision ~= ns.Auction.revision then revision = ns.Auction.revision; T.RenderPanel() end
+        paintScanBar()
+        if ns.Auction and revision ~= ns.Auction.revision then
+            revision = ns.Auction.revision
+            if state.view == "cart" then T.RenderPanel()
+            elseif state.view == "prices" and ns.AuctionSellList and ns.AuctionSellList.DrawPriceTab then
+                ns.AuctionSellList.DrawPriceTab()
+            end
+        end
     end)
     P:Hide()
     if ah then T.Dock(ah) end
@@ -899,6 +1353,7 @@ function T.Dock(ah)
     P:SetFrameStrata("DIALOG")
     if P.SetToplevel then P:SetToplevel(true) end
     P:Raise()
+    if ns.AuctionSellList and ns.AuctionSellList.PositionPriceTab then ns.AuctionSellList.PositionPriceTab() end
 end
 
 function T.ShowPanel(force)
@@ -921,6 +1376,7 @@ local function searchResultsReady(itemKey, itemID, commodity)
 end
 function T.Follow(itemKey)
     if type(itemKey) ~= "table" or not T.IsOpen() then return end
+    if ns.AuctionSellList and ns.AuctionSellList.HideList then ns.AuctionSellList.HideList() end
     T.ShowPanel()
     if not (P and P:IsShown()) then return end
     local itemID = num(itemKey.itemID)
@@ -1023,6 +1479,8 @@ for _, owner in ipairs({ _G, ChatFrameUtil or {} }) do
 end
 
 local events = CreateFrame("Frame")
+events:Hide()
+T._sellEvents = events
 for _, event in ipairs({ "AUCTION_HOUSE_SHOW", "AUCTION_HOUSE_CLOSED", "AUCTION_HOUSE_THROTTLED_SYSTEM_READY",
     "AUCTION_HOUSE_THROTTLED_MESSAGE_SENT", "AUCTION_HOUSE_BROWSE_RESULTS_UPDATED", "AUCTION_HOUSE_BROWSE_RESULTS_ADDED",
     "COMMODITY_SEARCH_RESULTS_UPDATED", "ITEM_SEARCH_RESULTS_UPDATED", "ITEM_KEY_ITEM_INFO_RECEIVED",
@@ -1035,9 +1493,14 @@ events:SetScript("OnEvent", function(_, event, a1, a2)
     if event == "AUCTION_HOUSE_THROTTLED_SYSTEM_READY" or event == "AUCTION_HOUSE_THROTTLED_MESSAGE_SENT" then
         pcall(tidySellFrame)
     end
-    if event == "AUCTION_HOUSE_SHOW" then ns.state.auction = true; onShow(0)
+    if event == "AUCTION_HOUSE_SHOW" then
+        ns.state.auction = true
+        ns.state.neutralAuction = ns.DetectNeutralAuction and ns.DetectNeutralAuction() or false
+        onShow(0)
     elseif event == "AUCTION_HOUSE_CLOSED" then
+        ns.state.neutralAuction = false
         sell, pendingQuery, state.autoDetail = nil, nil, nil
+        events:Hide()
         closeDialog(); cancelPurchase()
         if P then P:Hide() end
     elseif event == "AUCTION_HOUSE_THROTTLED_SYSTEM_READY" then
@@ -1077,4 +1540,5 @@ events:SetScript("OnEvent", function(_, event, a1, a2)
 end)
 events:SetScript("OnUpdate", function()
     if sell then sellTick() end
+    if not sell then events:Hide() end
 end)

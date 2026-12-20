@@ -17,13 +17,14 @@ end
 
 function H.Day(stamp) return math.floor((tonumber(stamp) or time()) / DAY) end
 function H.Keep() return math.max(30, math.min(120, tonumber(ns.cfg and ns.cfg.historyDays) or 60)) end
-local function store(create)
+local function store(create, marketKey)
     if not ns.db then return nil end
     if type(ns.db.history) ~= "table" then ns.db.history = {} end
-    local m = ns.db.history[ns.market]
+    local key = marketKey or ns.market
+    local m = ns.db.history[key]
     if type(m) ~= "table" then
         if not create then return nil end
-        m = {}; ns.db.history[ns.market] = m
+        m = {}; ns.db.history[key] = m
     end
     return m
 end
@@ -61,7 +62,7 @@ function H.MergeRecords(a, b)
     return table.concat(out, ";")
 end
 
-function H.Record(id, unit, qty, stamp)
+function H.Record(id, unit, qty, stamp, marketKey)
     id, unit, qty = tonumber(id), tonumber(unit), tonumber(qty)
     if not id or not unit or unit <= 0 or unit ~= unit then return end
     unit = math.floor(unit + .5)
@@ -70,11 +71,13 @@ function H.Record(id, unit, qty, stamp)
     local today, day = H.Day(), H.Day(stamp)
     local minDay = today - H.Keep() + 1
     if day < minDay or day > today + 1 then return end
-    local m = store(true)
+    local key = marketKey or ns.market
+    local m = store(true, key)
     if not m then return end
+    local cacheKey = key == ns.market and id or (key .. ":" .. id)
     local s = m[id]
     local record = stamp .. ":" .. unit .. ":" .. (qty or "")
-    if type(s) ~= "string" or s == "" then m[id] = record; cache[id] = nil; return end
+    if type(s) ~= "string" or s == "" then m[id] = record; cache[cacheKey] = nil; return end
     local cut = s:match(".*();")
     local last = cut and s:sub(cut + 1) or s
     local lastFirst, _, lastQty = last:match("^(%d+):(%d+):(%d*)$")
@@ -95,12 +98,16 @@ function H.Record(id, unit, qty, stamp)
         end
         m[id] = s
     else return end
-    cache[id] = nil
+    cache[cacheKey] = nil
 end
 
-function H.Queue(id, unit, qty, stamp)
+function H.Queue(id, unit, qty, stamp, marketKey)
     tail = tail + 1
-    queue[tail] = { id, unit, qty, stamp or time() }
+    queue[tail] = { id, unit, qty, stamp or time(), marketKey or (ns.ActiveMarket and ns.ActiveMarket()) or ns.market }
+    if ns.WakeEvents then ns.WakeEvents() end
+end
+function H.HasWork()
+    return head <= tail or H.maintenance ~= nil
 end
 function H.Tick()
     if not ns.db then return end
@@ -109,7 +116,7 @@ function H.Tick()
         local start, done = clock and clock(), 0
         while head <= tail do
             local r = queue[head]; queue[head] = nil; head = head + 1
-            H.Record(r[1], r[2], r[3], r[4]); done = done + 1
+            H.Record(r[1], r[2], r[3], r[4], r[5]); done = done + 1
             if (start and clock() - start >= 2) or (not start and done >= 200) then break end
         end
         if head > tail then queue, head, tail = {}, 1, 0; ns.viewDirty = true end
@@ -128,11 +135,11 @@ function H.Init()
         ns.db.historySeeded[ns.market] = true
         local market = ns.db.markets[ns.market]
         for id, p in pairs(market and market.items or {}) do
-            if type(p) == "table" and p.time then H.Queue(id, p.unit, nil, p.time) end
+            if type(p) == "table" and p.time then H.Queue(id, p.unit, nil, p.time, ns.market) end
         end
     end
     H.maintenance = coroutine.create(function()
-        local m = store(false)
+        local m = store(false, ns.market)
         if not m then return end
         local minDay, n, ids = H.Day() - H.Keep() + 1, 0, {}
         for id in pairs(m) do ids[#ids + 1] = id end
@@ -144,27 +151,30 @@ function H.Init()
             if n % 200 == 0 then coroutine.yield() end
         end
     end)
+    if ns.WakeEvents then ns.WakeEvents() end
 end
-local function entryFor(id)
+local function entryFor(id, marketKey)
     id = tonumber(id)
-    local m = id and store(false)
+    local key = marketKey or ns.market
+    local m = id and store(false, key)
     local s = m and m[id]
     if type(s) ~= "string" then return nil end
-    local c = cache[id]
-    if c and c.s == s and c.market == ns.market then return c end
+    local cacheKey = key == ns.market and id or (key .. ":" .. id)
+    local c = cache[cacheKey]
+    if c and c.s == s and c.market == key then return c end
     serial = serial + 1
-    c = { s = s, market = ns.market, version = serial }
-    cache[id] = c
+    c = { s = s, market = key, version = serial }
+    cache[cacheKey] = c
     return c
 end
 
-function H.TrendVersion(id)
-    local c = entryFor(id)
+function H.TrendVersion(id, marketKey)
+    local c = entryFor(id, marketKey)
     return c and c.version or 0
 end
 
-function H.Points(id)
-    local c = entryFor(id)
+function H.Points(id, marketKey)
+    local c = entryFor(id, marketKey)
     if not c then return {} end
     if c.points then return c.points end
     local points = {}
@@ -179,8 +189,8 @@ function H.Points(id)
     return points
 end
 
-function H.Average(id, days, beforeDay)
-    local points = H.Points(id)
+function H.Average(id, days, beforeDay, marketKey)
+    local points = H.Points(id, marketKey)
     beforeDay = beforeDay or (H.Day() + 1)
     local sum, n = 0, 0
     for _, p in ipairs(points) do
@@ -190,14 +200,14 @@ function H.Average(id, days, beforeDay)
 end
 H.TREND_DAYS = 7
 
-function H.Trend(id)
-    local c = entryFor(id)
+function H.Trend(id, marketKey)
+    local c = entryFor(id, marketKey)
     if not c then return nil end
     if c.last then return c.last.price, c.pct, c.last end
-    local points = H.Points(id)
+    local points = H.Points(id, marketKey)
     local last = points[#points]
     if not last then return nil end
-    local base = H.Average(id, H.TREND_DAYS, last.day)
+    local base = H.Average(id, H.TREND_DAYS, last.day, marketKey)
     local pct = base and base > 0 and (last.price - base) / base * 100 or nil
     c.last, c.pct = last, pct
     return last.price, pct, last

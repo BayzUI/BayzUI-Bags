@@ -5,7 +5,7 @@ local tooltipCache, tooltipSize = {}, 0
 local snapshotCounts = setmetatable({}, { __mode = "k" })
 local tooltipCounts, countRevision = {}, {}
 local countEpoch, countSize = 0, 0
-local updateTooltipCounts
+local updateTooltipCounts, updateCountsDiff, countsForMail, countsForEquipped
 ns.tooltipCountVersion = 0
 ns.waitingInventory = {}
 
@@ -174,8 +174,13 @@ function ns.ScanStorage(storage)
 
                 if item.startsQuest and not item.questActive then item.questStart = true end
                 if isBag then
-                    if ns.hasInitialScan and GetTime() >= (ns.baselineUntil or 0) and not ns.seen[item.id] then ns.newItems[item.id] = true end
+                    local isNew = ns.hasInitialScan and GetTime() >= (ns.baselineUntil or 0) and not ns.seen[item.id]
+                    if isNew then ns.newItems[item.id] = true end
                     ns.seen[item.id] = true
+                    if ns.cfg and ns.cfg.itemLock and ns.cfg.autoLockWishlist and ns.Locks and ns.Locks.AutoLockWishlist
+                        and ns.IsWishlisted and ns.IsWishlisted(item.id) then
+                        ns.Locks.AutoLockWishlist(item.id, not isNew)
+                    end
                 end
                 snapshot.items[#snapshot.items + 1] = item
                 counts[item.id] = (counts[item.id] or 0) + item.count
@@ -194,6 +199,7 @@ function ns.ScanStorage(storage)
     local char = ns.db.characters[ns.player] or { realm = ns.realm }
     if ns.realm ~= "" then char.realm = ns.realm end
     char.guid = UnitGUID and UnitGUID("player") or char.guid
+    if UnitFactionGroup then char.faction = UnitFactionGroup("player") or char.faction end
     if UnitClass then local _, class = UnitClass("player"); char.class = class end
     if UnitRace then local _, race = UnitRace("player"); char.race = race end
     if UnitSex then char.sex = UnitSex("player") end
@@ -205,6 +211,141 @@ function ns.ScanStorage(storage)
     if char.currencies == nil then ns.SaveCurrencies() end
     if isBag then ns.hasInitialScan = true end
     return snapshot
+end
+
+local function safeNum(v)
+    if issecretvalue and issecretvalue(v) then return nil end
+    local n = tonumber(v)
+    if n and n == n and n >= 0 and n < math.huge then return n end
+    return nil
+end
+
+local function safeStr(v)
+    if issecretvalue and issecretvalue(v) then return nil end
+    return type(v) == "string" and v ~= "" and v or nil
+end
+
+local function ensurePlayerChar()
+    if not ns.db or not ns.player then return nil end
+    local char = ns.db.characters[ns.player] or { realm = ns.realm }
+    if ns.realm and ns.realm ~= "" then char.realm = ns.realm end
+    char.guid = (UnitGUID and UnitGUID("player")) or char.guid
+    if UnitFactionGroup then char.faction = UnitFactionGroup("player") or char.faction end
+    if UnitClass then local _, class = UnitClass("player"); char.class = class or char.class end
+    if UnitRace then local _, race = UnitRace("player"); char.race = race or char.race end
+    if UnitSex then char.sex = UnitSex("player") or char.sex end
+    ns.db.characters[ns.player] = char
+    return char
+end
+
+function ns.ScanMail()
+    if not ns.db or not ns.player or type(GetInboxNumItems) ~= "function" then return nil end
+    local mailFrame = rawget(_G, "MailFrame")
+    if mailFrame and type(mailFrame.IsShown) == "function" and not ns.state.mail then
+        local okShown, shown = pcall(mailFrame.IsShown, mailFrame)
+        if okShown and not shown then return nil end
+    end
+    local okN, rawNum = pcall(GetInboxNumItems)
+    local numItems = okN and safeNum(rawNum) or nil
+    if not numItems then return nil end
+    local maxAttach = safeNum(ATTACHMENTS_MAX_RECEIVE) or 12
+    local byKey, mail, counts = {}, {}, {}
+    for mailIdx = 1, math.min(math.floor(numItems), 200) do
+        local skip = false
+        if type(GetInboxHeaderInfo) == "function" then
+            local okH, _, _, _, _, _, _, _, hasItem = pcall(GetInboxHeaderInfo, mailIdx)
+            if okH and hasItem ~= nil and not (issecretvalue and issecretvalue(hasItem)) then
+                if hasItem == false or hasItem == 0 then skip = true end
+            end
+        end
+        if not skip then
+            for attIdx = 1, maxAttach do
+                local link
+                if type(GetInboxItemLink) == "function" then
+                    local okL, rawLink = pcall(GetInboxItemLink, mailIdx, attIdx)
+                    if okL then link = safeStr(rawLink) end
+                end
+                local linkID = link and safeNum(link:match("item:(%d+)")) or nil
+                local itemID, count = linkID, nil
+                if type(GetInboxItem) == "function" then
+                    local okI, r1, r2, r3, r4 = pcall(GetInboxItem, mailIdx, attIdx)
+                    if okI and r1 ~= nil and not (issecretvalue and issecretvalue(r1)) then
+                        local n2, n3, n4 = safeNum(r2), safeNum(r3), safeNum(r4)
+                        if n2 and (not linkID or n2 == linkID) and n4 then
+                            itemID = linkID or n2
+                            count = n4
+                        elseif type(r2) == "string" and not (issecretvalue and issecretvalue(r2)) then
+                            count = n3
+                        else
+                            itemID = linkID or n2
+                            count = n4 or n3
+                        end
+                    end
+                end
+                if itemID and itemID >= 1 and itemID == math.floor(itemID) then
+                    local qty = math.max(1, math.floor(count or 1))
+                    local fullLink = link or ("item:" .. tostring(itemID))
+                    local aggKey = link or ("item:" .. tostring(itemID))
+                    local rec = byKey[aggKey]
+                    if rec then
+                        rec.count = rec.count + qty
+                    else
+                        rec = { itemID = itemID, count = qty, link = fullLink }
+                        byKey[aggKey] = rec
+                        mail[#mail + 1] = rec
+                    end
+                    counts[itemID] = (counts[itemID] or 0) + qty
+                end
+            end
+        end
+    end
+    local char = ensurePlayerChar()
+    if not char then return nil end
+    updateCountsDiff(countsForMail(char.mail), counts, false)
+    char.mail = mail
+    char.mailTime = time()
+    char.seen = time()
+    snapshotCounts[mail] = counts
+    ns.tooltipCountVersion = ns.tooltipCountVersion + 1
+    return mail
+end
+
+function ns.ScanEquipped()
+    if not ns.db or not ns.player then return nil end
+    local getLink = type(GetInventoryItemLink) == "function" and GetInventoryItemLink or nil
+    local getID = type(GetInventoryItemID) == "function" and GetInventoryItemID or nil
+    if not getLink and not getID then return nil end
+    local equipped, counts = {}, {}
+    local firstSlot = safeNum(INVSLOT_FIRST_EQUIPPED) or 1
+    local lastSlot = safeNum(INVSLOT_LAST_EQUIPPED) or 19
+    for slotID = firstSlot, lastSlot do
+        local link
+        if getLink then
+            local okL, rawLink = pcall(getLink, "player", slotID)
+            if okL then link = safeStr(rawLink) end
+        end
+        local itemID
+        if getID then
+            local okI, rawID = pcall(getID, "player", slotID)
+            if okI then itemID = safeNum(rawID) end
+        end
+        if not itemID and link then
+            itemID = safeNum(link:match("item:(%d+)"))
+        end
+        if itemID and itemID >= 1 and itemID == math.floor(itemID) then
+            equipped[slotID] = { itemID = itemID, link = link or ("item:" .. tostring(itemID)) }
+            counts[itemID] = (counts[itemID] or 0) + 1
+        end
+    end
+    local char = ensurePlayerChar()
+    if not char then return nil end
+    updateCountsDiff(countsForEquipped(char.equipped), counts, false)
+    char.equipped = equipped
+    char.equippedTime = time()
+    char.seen = time()
+    snapshotCounts[equipped] = counts
+    ns.tooltipCountVersion = ns.tooltipCountVersion + 1
+    return equipped
 end
 
 function ns.ReadCurrencies()
@@ -458,9 +599,52 @@ local function countsFor(snapshot)
     return counts
 end
 
-updateTooltipCounts = function(previous, counts, bank, stamp)
-    local old = countsFor(previous)
-    local refreshBankTime = bank and previous and previous.time ~= stamp
+countsForMail = function(mail)
+    if type(mail) ~= "table" then return nil end
+    local counts = snapshotCounts[mail]
+    if not counts then
+        counts = {}
+        for _, item in ipairs(mail) do
+            if type(item) == "table" then
+                local id = tonumber(item.itemID or item.id)
+                local count = id and (tonumber(item.count) or 1)
+                if count and count > 0 then counts[id] = (counts[id] or 0) + count end
+            end
+        end
+        snapshotCounts[mail] = counts
+    end
+    return counts
+end
+
+countsForEquipped = function(equipped)
+    if type(equipped) ~= "table" then return nil end
+    local counts = snapshotCounts[equipped]
+    if not counts then
+        counts = {}
+        for _, item in pairs(equipped) do
+            if type(item) == "table" then
+                local id = tonumber(item.itemID or item.id)
+                if id then counts[id] = (counts[id] or 0) + 1 end
+            end
+        end
+        snapshotCounts[equipped] = counts
+    end
+    return counts
+end
+
+function ns.CharacterItemCounts(char, id)
+    if type(char) ~= "table" or not id then return 0, 0, 0, 0 end
+    local bagC = countsFor(char.bags)
+    local bankC = countsFor(char.bank)
+    local mailC = countsForMail(char.mail)
+    local eqC = countsForEquipped(char.equipped)
+    return (bagC and bagC[id]) or 0,
+        (bankC and bankC[id]) or 0,
+        (mailC and mailC[id]) or 0,
+        (eqC and eqC[id]) or 0
+end
+
+updateCountsDiff = function(old, counts, refreshBankTime)
     local function invalidate(id)
         if tooltipCounts[id] then
             tooltipCounts[id], countSize = nil, countSize - 1
@@ -475,11 +659,19 @@ updateTooltipCounts = function(previous, counts, bank, stamp)
     end
 end
 
+updateTooltipCounts = function(previous, counts, bank, stamp)
+    local old = countsFor(previous)
+    local refreshBankTime = bank and previous and previous.time ~= stamp
+    updateCountsDiff(old, counts, refreshBankTime)
+end
+
 function ns.PrepareTooltipCounts()
     for _, char in pairs(ns.db.characters) do
         if char.realm == ns.realm then
             countsFor(char.bags)
             countsFor(char.bank)
+            countsForMail(char.mail)
+            countsForEquipped(char.equipped)
         end
     end
     tooltipCounts, countRevision, countSize = {}, {}, 0
@@ -497,10 +689,13 @@ function ns.CachedCounts(id)
     local out = {}
     for key, char in pairs(ns.db.characters) do
         if char.realm == ns.realm then
-            local bagCounts, bankCounts = countsFor(char.bags), countsFor(char.bank)
-            local bags = bagCounts and bagCounts[id] or 0
-            local bank = bankCounts and bankCounts[id] or 0
-            if bags + bank > 0 then out[#out + 1] = { key = key, bags = bags, bank = bank, bankTime = char.bank and char.bank.time } end
+            local bags, bank, mail, equipped = ns.CharacterItemCounts(char, id)
+            if bags + bank + mail + equipped > 0 then
+                out[#out + 1] = {
+                    key = key, bags = bags, bank = bank, mail = mail, equipped = equipped,
+                    bankTime = char.bank and char.bank.time,
+                }
+            end
         end
     end
     table.sort(out, function(a, b) return a.key < b.key end)

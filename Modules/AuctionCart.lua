@@ -38,6 +38,12 @@ local function market(create)
     end
 end
 
+function Cart.Get(key)
+    local stamp = Cart.Key(key)
+    local entries = market(false)
+    return entries and stamp and entries[stamp] or nil
+end
+
 function Cart.Save(key, name, quantity, seenPrice, commodity, link)
     local stamp, id, level, suffix, species = Cart.Key(key)
     if not stamp then return end
@@ -80,8 +86,9 @@ function Cart.Entries()
         end
     end
     table.sort(list, function(a, b)
-        if a.savedAt ~= b.savedAt then return (a.savedAt or 0) > (b.savedAt or 0) end
-        return a.key < b.key
+        local sa, sb = a.savedAt or 0, b.savedAt or 0
+        if sa ~= sb then return sa > sb end
+        return (a.key or "") < (b.key or "")
     end)
     return list
 end
@@ -101,6 +108,12 @@ end
 function Cart.Remove(key)
     local entries = market()
     if entries then entries[key] = nil end
+end
+
+function Cart.Clear()
+    local entries = market()
+    if not entries then return end
+    for key in pairs(entries) do entries[key] = nil end
 end
 
 function Cart.MergeMarket(all, from, to)
