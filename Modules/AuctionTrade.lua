@@ -1100,12 +1100,27 @@ function T.CreatePanel()
     local UI = ns.UI
     local ah = ahFrame()
     P = UI.Frame("Frame", "BayzUIBagsAuctionPanel", UIParent)
-    P:SetSize(PANEL_W, 520); P:EnableMouse(true); P:SetClampedToScreen(true)
+    P:SetSize(PANEL_W, 520); P:SetFrameStrata("HIGH"); P:EnableMouse(true); P:SetMovable(true); P:SetClampedToScreen(false)
     UI.Surface(P)
     if ns.Skin then ns.Skin.Window(P) end
+    local lk = rawget(_G, "BayzUILook")
+    if type(lk) == "table" and type(lk.ManageWindow) == "function" then lk.ManageWindow(P, { force = true }) end
     P.headerBg = P:CreateTexture(nil, "BACKGROUND", nil, 1)
     P.headerBg:SetPoint("TOPLEFT", 1, -1); P.headerBg:SetPoint("TOPRIGHT", -1, -1); P.headerBg:SetHeight(33)
     P.headerBg:SetColorTexture(unpack(UI.Theme.panel))
+    P.dragBar = CreateFrame("Frame", nil, P)
+    P.dragBar:SetPoint("TOPLEFT", 1, -1); P.dragBar:SetPoint("TOPRIGHT", -32, -1); P.dragBar:SetHeight(33)
+    P.dragBar:EnableMouse(true); P.dragBar:RegisterForDrag("LeftButton")
+    P.dragBar:SetScript("OnDragStart", function()
+        local look = rawget(_G, "BayzUILook")
+        if type(look) == "table" and type(look.BringToFront) == "function" then look.BringToFront(P) end
+        if not (InCombatLockdown and InCombatLockdown()) then P:StartMoving() end
+    end)
+    P.dragBar:SetScript("OnDragStop", function()
+        P:StopMovingOrSizing()
+        if P.SetUserPlaced then pcall(P.SetUserPlaced, P, false) end
+        P._userMoved = true
+    end)
     P.brand = P:CreateTexture(nil, "ARTWORK"); P.brand:SetSize(20, 20); P.brand:SetPoint("TOPLEFT", 10, -7)
     P.brand:SetTexture("Interface\\AddOns\\BayzUI-Bags\\Media\\Icon")
     P.title = UI.Label(P, "", 13, "outline"); P.title:SetPoint("TOPLEFT", 35, -10)
@@ -1344,15 +1359,29 @@ function T.ActiveSellFrame() return activeSellFrame() end
 function T.SellFrameItem(f) return sellFrameItem(f) end
 function T.IsCommodity(loc) return isCommodity(loc) end
 
+function T.ResetPosition()
+    if not P then return end
+    P._userMoved = nil
+    local ah = ahFrame()
+    if ah and T.IsOpen() then T.Dock(ah) end
+end
+
 function T.Dock(ah)
     if not P or not ah then return end
-    P:ClearAllPoints(); P:SetPoint("TOPLEFT", ah, "TOPRIGHT", 4, 0)
-    local h = ah:GetHeight()
-    if h and h > 300 then P:SetHeight(h) end
+    if not P._userMoved then
+        P:ClearAllPoints(); P:SetPoint("TOPLEFT", ah, "TOPRIGHT", 4, 0)
+        local h = ah:GetHeight()
+        if h and h > 300 then P:SetHeight(h) end
+    end
 
-    P:SetFrameStrata("DIALOG")
+    P:SetFrameStrata("HIGH")
     if P.SetToplevel then P:SetToplevel(true) end
-    P:Raise()
+    local lk = rawget(_G, "BayzUILook")
+    if type(lk) == "table" and type(lk.BringToFront) == "function" then
+        lk.BringToFront(P)
+    else
+        P:Raise()
+    end
     if ns.AuctionSellList and ns.AuctionSellList.PositionPriceTab then ns.AuctionSellList.PositionPriceTab() end
 end
 

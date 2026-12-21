@@ -981,9 +981,13 @@ end
 function ns.CreateWindow()
     local f = UI.Frame("Frame", "BayzUIBagsWindow", UIParent); ns.window = f
     f:SetSize(850, 610); f:SetScale(ns.cfg.scale); f:SetPoint("CENTER"); f:SetFrameStrata("HIGH")
-    f:SetClampedToScreen(true); f:SetMovable(true); f:EnableMouse(true); f:RegisterForDrag("LeftButton")
+    f:SetClampedToScreen(false); f:SetMovable(true); f:EnableMouse(true); f:RegisterForDrag("LeftButton")
     UI.Surface(f)
-    f:SetScript("OnDragStart", function(self) if not ns.LayoutLocked() then self:StartMoving() end end)
+    f:SetScript("OnDragStart", function(self)
+        local lk = rawget(_G, "BayzUILook")
+        if type(lk) == "table" and type(lk.BringToFront) == "function" then lk.BringToFront(self) end
+        if not ns.LayoutLocked() then self:StartMoving() end
+    end)
     f:SetScript("OnDragStop", function(self)
         self:StopMovingOrSizing()
         if ns.LayoutLocked() then ns.layoutPending = true; return end

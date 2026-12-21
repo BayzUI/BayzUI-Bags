@@ -348,6 +348,7 @@ local function ensureWindow()
                                         ns.window:SetPoint("TOPLEFT", UIParent, "TOPLEFT", 40, -100)
                                         if ns.ResizeWindow then ns.ResizeWindow(ns.window:GetWidth(), ns.window:GetHeight()) end
                                     end
+                                    if ns.AuctionTrade and ns.AuctionTrade.ResetPosition then ns.AuctionTrade.ResetPosition() end
                                     if w then w:ResetPlace() end
                                 end },
                             { kind = "donate", key = "donate" },
