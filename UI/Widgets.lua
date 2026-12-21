@@ -222,6 +222,69 @@ function UI.Button(parent, text, width, callback, icon)
     if icon then UI.SetIcon(b, icon) end
     return b
 end
+function UI.BlizzardButton(parent, text, width, callback, icon)
+    local holder = CreateFrame("Frame", nil, parent, BackdropTemplateMixin and "BackdropTemplate" or nil)
+    local btnW = width or 108
+    local btnH = 22
+    holder:SetSize(btnW + 8, btnH + 8)
+    if holder.SetBackdrop then
+        holder:SetBackdrop({
+            bgFile = "Interface\\Tooltips\\UI-Tooltip-Background",
+            edgeFile = "Interface\\Tooltips\\UI-Tooltip-Border",
+            tile = true, tileSize = 16, edgeSize = 10,
+            insets = { left = 2, right = 2, top = 2, bottom = 2 },
+        })
+        holder:SetBackdropColor(0.09, 0.07, 0.055, 0.94)
+        holder:SetBackdropBorderColor(0.78, 0.65, 0.38, 0.96)
+    end
+    local okTpl, b = pcall(CreateFrame, "Button", nil, holder, "UIPanelButtonTemplate")
+    if not okTpl or not b then
+        b = CreateFrame("Button", nil, holder)
+    end
+    b:SetSize(btnW, btnH)
+    b:SetPoint("CENTER", holder, "CENTER", 0, 0)
+    if b.SetMotionScriptsWhileDisabled then pcall(b.SetMotionScriptsWhileDisabled, b, true) end
+    if b.SetText then pcall(b.SetText, b, text or "") end
+    local fs = b.GetFontString and b:GetFontString() or nil
+    if not fs then
+        fs = b:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+        fs:SetPoint("CENTER", 0, 0)
+        fs:SetText(text or "")
+    end
+    b.text = fs
+    b.holder = holder
+    if icon then
+        local ic = b:CreateTexture(nil, "ARTWORK")
+        ic:SetSize(14, 14)
+        ic:SetPoint("LEFT", b, "LEFT", 7, 0)
+        ic:SetTexture(icon)
+        ic:SetTexCoord(0.08, 0.92, 0.08, 0.92)
+        b.icon = ic
+        if fs and fs.ClearAllPoints then
+            fs:ClearAllPoints()
+            fs:SetPoint("LEFT", ic, "RIGHT", 4, 0)
+            fs:SetPoint("RIGHT", b, "RIGHT", -6, 0)
+            if fs.SetJustifyH then fs:SetJustifyH("CENTER") end
+        end
+    end
+    if callback then b:SetScript("OnClick", callback) end
+    function b:SetDockedShown(shown)
+        local vis = shown and true or false
+        if self.holder and self.holder.SetShown then self.holder:SetShown(vis) end
+        if self.SetShown then self:SetShown(vis) end
+    end
+    function b:SetLabelText(label)
+        if self.SetText then pcall(self.SetText, self, label or "") end
+        if self.text and self.text.SetText then self.text:SetText(label or "") end
+    end
+    function b:SetActionEnabled(on)
+        local active = on and true or false
+        if self.SetEnabled then pcall(self.SetEnabled, self, active) end
+        if self.icon and self.icon.SetDesaturated then pcall(self.icon.SetDesaturated, self.icon, not active) end
+        if self.icon then self.icon:SetAlpha(active and 1 or 0.45) end
+    end
+    return b, holder
+end
 function UI.Edit(parent, width, height)
     local e = UI.Frame("EditBox", nil, parent); e:SetSize(width, height or 25)
     UI.Surface(e, unpack(UI.Theme.input)); e:SetFontObject("GameFontHighlightSmall")
@@ -318,6 +381,16 @@ function ns.CreateItemNoteButton(parent)
     end
     local button = UI.Button(parent, ns.Text("itemNote"), 110, open)
     button:SetScript("OnReceiveDrag", open)
+    button:HookScript("OnEnter", function(self)
+        if not GameTooltip then return end
+        GameTooltip:SetOwner(self, "ANCHOR_TOP")
+        GameTooltip:SetText(ns.Text("itemNote"), UI.Theme.accent[1], UI.Theme.accent[2], UI.Theme.accent[3])
+        GameTooltip:AddLine(ns.Text("itemNoteTip"), 1, 1, 1, true)
+        GameTooltip:Show()
+    end)
+    button:HookScript("OnLeave", function(self)
+        if GameTooltip and GameTooltip:IsOwned(self) then GameTooltip:Hide() end
+    end)
     return button
 end
 function UI.CloseButton(parent, callback)
@@ -361,9 +434,34 @@ function UI.Check(parent, text, checked, callback)
     return b
 end
 function ns.SelectCharacter(key)
+    if key and key ~= ns.ALL_CHARACTERS then
+        ns.lastSingleChar = key
+    end
+    ns.allCharLoc = nil
     ns.selected, ns.moveQueue, ns.filterCategory = key, nil, nil
     if ns.scroll then ns.scroll:SetVerticalScroll(0) end
     ns.Refresh()
+end
+function ns.ToggleAllCharacters()
+    if ns.LayoutLocked and ns.LayoutLocked() then
+        ns.Print(ns.Text("combat"))
+        return
+    end
+    if ns.characterCombo and ns.characterCombo:IsShown() then
+        ns.characterCombo:Hide()
+    end
+    if ns.IsAllCharacters and ns.IsAllCharacters() then
+        local target = ns.lastSingleChar
+        if not target or target == ns.ALL_CHARACTERS or not (ns.db and ns.db.characters and ns.db.characters[target]) then
+            target = ns.player
+        end
+        ns.SelectCharacter(target)
+    else
+        if ns.selected and ns.selected ~= ns.ALL_CHARACTERS then
+            ns.lastSingleChar = ns.selected
+        end
+        ns.SelectCharacter(ns.ALL_CHARACTERS)
+    end
 end
 function UI.Menu(title, entries)
     local menu = ns.menu
@@ -411,6 +509,10 @@ function UI.Menu(title, entries)
     menu.openedAt = GetTime and GetTime() or 0
     menu:Show()
 end
+function ns.FormatCharacterLabel(key)
+    if type(key) ~= "string" then return "" end
+    return (key:gsub("%s*%-%s*$", ""))
+end
 function ns.CharacterMenu()
     local menu = ns.characterCombo
     if menu and menu:IsShown() then menu:Hide(); return end
@@ -441,7 +543,7 @@ function ns.CharacterMenu()
                     UI.SetIcon(b, UI.icons.characters)
                     if b.icon then b.icon:SetTexCoord(0, 1, 0, 1) end
                 else
-                    b.text:SetText(b.key); UI.CharacterIcons(b, ns.db.characters[b.key])
+                    b.text:SetText(ns.FormatCharacterLabel(b.key)); UI.CharacterIcons(b, ns.db.characters[b.key])
                 end
                 UI.Selected(b, b.key == ns.selected); b:Show()
             end

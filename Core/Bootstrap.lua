@@ -7,7 +7,7 @@ ns.defaults = {
     itemLevel = true, labels = true, emptySlots = false, newSection = false,
     itemSort = "name", sectionSort = "name", growUp = false,
     language = "auto", categories = {}, custom = {}, assignments = {},
-    autoSellJunk = true, autoRepair = true, moneyLog = true, tradeWhisper = true,
+    autoSellJunk = true, autoRepair = true, moneyLog = true, tradeWhisper = true, mailHelper = true, autoRestock = true, restockMaxGold = 50,
     quickJunkBar = false, quickJunkThreshold = 5, quickJunkMaxQuality = 0, goldDailyGoal = 0,
 
     ahSell = true, ahUndercutMode = "copper", ahUndercutCopper = 1, ahUndercutPercent = 1,
@@ -109,6 +109,8 @@ function ns.InitDB()
     ns.market = ns.realm .. ":" .. (UnitFactionGroup("player") or "Unknown")
     ns.MergeEmptyRealm(db, name)
     ns.selected, ns.storage = ns.player, "bags"
+    ns.lastSingleChar = ns.player
+    ns.allCharLoc = nil
     ns.baselineUntil = GetTime() + 5
 end
 

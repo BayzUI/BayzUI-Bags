@@ -463,6 +463,93 @@ local LOC_BADGE_COLORS = {
     equipped = "|cffc58cff",
 }
 
+local LOC_CHIPS = {
+    { key = "all",      color = UI.Theme.accent },
+    { key = "bags",     color = { 0.37, 0.84, 0.54 } },
+    { key = "bank",     color = { 0.40, 0.70, 1.00 } },
+    { key = "mail",     color = { 1.00, 0.78, 0.34 } },
+    { key = "equipped", color = { 0.77, 0.55, 1.00 } },
+}
+
+local function locChipLabel(key)
+    if key == "all" then return ns.Text("locAll") end
+    return ns.Search.LocationLabel(key)
+end
+
+local function measureTextWidth(fs, text)
+    if not fs then return 0 end
+    if fs.SetWidth then fs:SetWidth(0) end
+    fs:SetText(text)
+    local w = (fs.GetUnboundedStringWidth and fs:GetUnboundedStringWidth())
+        or (fs.GetStringWidth and fs:GetStringWidth()) or 0
+    if issecretvalue and issecretvalue(w) then w = 0 end
+    if type(w) ~= "number" or w ~= w or w <= 0 then
+        local glyphs = 0
+        for b in tostring(text or ""):gmatch("[%z\1-\127\194-\244][\128-\191]*") do
+            glyphs = glyphs + (#b >= 3 and 1.65 or 1)
+        end
+        w = math.ceil(glyphs * 6.5)
+    end
+    return w
+end
+
+local function renderLocBar(f, desiredWidth, locCounts)
+    local bar = f.locBar
+    if not bar then return end
+    local activeLoc = ns.allCharLoc or "all"
+    local barW = math.max(200, (desiredWidth or 560) - 164)
+    local gap = 4
+    local n = #bar.chips
+    local availW = barW - gap * (n - 1)
+    locCounts = locCounts or {}
+
+    local withCounts, plain = {}, {}
+    local sumWith, sumPlain = 0, 0
+    for i, chip in ipairs(bar.chips) do
+        local key = chip.locKey
+        local cnt = tonumber(locCounts[key]) or 0
+        chip.locCount = cnt
+        local base = locChipLabel(key)
+        local cntStr = cnt > 9999 and "9999+" or tostring(cnt)
+        local fullTxt = base .. " " .. cntStr
+        local wFull = math.max(46, math.ceil(measureTextWidth(chip.text, fullTxt)) + 16)
+        local wPlain = math.max(40, math.ceil(measureTextWidth(chip.text, base)) + 14)
+        withCounts[i] = { text = fullTxt, width = wFull }
+        plain[i] = { text = base, width = wPlain }
+        sumWith = sumWith + wFull
+        sumPlain = sumPlain + wPlain
+    end
+
+    local useCounts = sumWith <= availW
+    local chosen = useCounts and withCounts or plain
+    local totalW = useCounts and sumWith or sumPlain
+    local scale = (totalW > availW and totalW > 0) and (availW / totalW) or 1
+
+    local x = 0
+    for i, chip in ipairs(bar.chips) do
+        local spec = chosen[i]
+        local w = math.max(34, math.floor(spec.width * scale))
+        if i == n and x + w > barW then w = math.max(34, barW - x) end
+        local selected = (chip.locKey == activeLoc)
+        chip:ClearAllPoints()
+        chip:SetPoint("LEFT", bar, "LEFT", x, 0)
+        chip:SetWidth(w)
+        chip.text:SetWidth(math.max(16, w - 8))
+        chip.text:SetText(spec.text)
+        UI.Selected(chip, selected)
+        if not selected and (chip.locCount or 0) == 0 and chip.locKey ~= "all" then
+            chip.text:SetTextColor(UI.Theme.muted[1] * 0.7, UI.Theme.muted[2] * 0.7, UI.Theme.muted[3] * 0.7, 1)
+        end
+        if chip.stripe then
+            local c = chip.locColor
+            chip.stripe:SetColorTexture(c[1], c[2], c[3], selected and 1 or ((chip.locCount or 0) > 0 and 0.85 or 0.35))
+        end
+        chip:Show()
+        x = x + w + gap
+    end
+    bar:Show()
+end
+
 function ns.EvaluateItemBadges(e)
     local out = { upgrade = nil, wish = false, ahProfit = false }
     if type(e) ~= "table" or e.empty then return out end
@@ -904,12 +991,31 @@ function ns.CreateWindow()
     end)
     f.title = UI.Label(f, "BayzUI - Bags", 15); UI.Chrome(f, f.title)
     local close = UI.CloseButton(f, function() ns.Hide() end)
+    local function attachSimpleTip(btn, titleFn, descKey, anchor)
+        btn:HookScript("OnEnter", function(self)
+            if not GameTooltip then return end
+            GameTooltip:SetOwner(self, anchor or "ANCHOR_TOP")
+            local title = type(titleFn) == "function" and titleFn() or titleFn
+            if title and title ~= "" then
+                GameTooltip:SetText(title, UI.Theme.accent[1], UI.Theme.accent[2], UI.Theme.accent[3])
+                GameTooltip:AddLine(ns.Text(descKey), 1, 1, 1, true)
+            else
+                GameTooltip:AddLine(ns.Text(descKey), 1, 1, 1, true)
+            end
+            GameTooltip:Show()
+        end)
+        btn:HookScript("OnLeave", function(self)
+            if GameTooltip and GameTooltip:IsOwned(self) then GameTooltip:Hide() end
+        end)
+    end
     local opts = UI.Button(f, ns.T("settings"), 80, function() ns.ToggleOptions() end); opts:SetPoint("RIGHT", close, "LEFT", -6, 0)
+    attachSimpleTip(opts, function() return ns.T("settings") end, "settingsBtnTip", "ANCHOR_TOP")
     f.optionsButton = opts
     f.noteButton = ns.CreateItemNoteButton(f)
     f.noteButton:SetPoint("RIGHT", opts, "LEFT", -6, 0)
     f.subtitle:SetPoint("RIGHT", f.noteButton, "LEFT", -8, 0)
     f.character = UI.Button(f, "", 210, function() ns.CharacterMenu() end); f.character:SetPoint("TOPLEFT", 16, -101)
+    attachSimpleTip(f.character, function() return ns.Text("allAlts") end, "charSelectTip", "ANCHOR_BOTTOM")
     UI.SetIcon(opts, UI.icons.settings); UI.SetIcon(f.character, UI.icons.characters)
     f.tabs = {}
     for i, mode in ipairs({ "bags", "bank", "prices" }) do
@@ -1063,7 +1169,49 @@ function ns.CreateWindow()
     end)
     f.ahFilterBtn:SetHeight(26)
     f.ahFilterBtn:SetPoint("TOPRIGHT", -16, -66)
+    attachSimpleTip(f.ahFilterBtn, function() return koText("경매장 필터", "AH Filters") end, "ahFilterTip", "ANCHOR_BOTTOM")
     f.ahFilterBtn:Hide()
+
+    local locBar = CreateFrame("Frame", nil, f)
+    locBar:SetHeight(24)
+    locBar:SetPoint("TOPLEFT", 148, -159)
+    locBar:SetPoint("TOPRIGHT", -16, -159)
+    locBar.chips = {}
+    for i, def in ipairs(LOC_CHIPS) do
+        local key, col = def.key, def.color
+        local chip = UI.Button(locBar, "", 64, function()
+            if ns.LayoutLocked and ns.LayoutLocked() then ns.Print(ns.Text("combat")); return end
+            if key == "all" then ns.allCharLoc = nil else ns.allCharLoc = key end
+            if ns.scroll then ns.scroll:SetVerticalScroll(0) end
+            ns.Refresh()
+        end)
+        chip:SetHeight(22)
+        chip.locKey = key
+        chip.locColor = col
+        chip.stripe = chip:CreateTexture(nil, "ARTWORK")
+        chip.stripe:SetPoint("TOPLEFT", 1, -1)
+        chip.stripe:SetPoint("BOTTOMLEFT", 1, 1)
+        chip.stripe:SetWidth(2)
+        chip.stripe:SetColorTexture(col[1], col[2], col[3], 0.9)
+        if chip.text and chip.text.SetWordWrap then chip.text:SetWordWrap(false) end
+        chip:HookScript("OnEnter", function(self)
+            GameTooltip:SetOwner(self, "ANCHOR_BOTTOM")
+            local lbl = locChipLabel(self.locKey)
+            local cnt = tonumber(self.locCount) or 0
+            GameTooltip:AddLine(lbl .. " · " .. tostring(cnt), self.locColor[1], self.locColor[2], self.locColor[3])
+            GameTooltip:AddLine(ns.Text("locChipTip"), 0.85, 0.90, 0.94, true)
+            GameTooltip:Show()
+        end)
+        chip:HookScript("OnLeave", function(self)
+            GameTooltip:Hide()
+            if not self.selected and (self.locCount or 0) == 0 and self.locKey ~= "all" then
+                self.text:SetTextColor(UI.Theme.muted[1] * 0.7, UI.Theme.muted[2] * 0.7, UI.Theme.muted[3] * 0.7, 1)
+            end
+        end)
+        locBar.chips[i] = chip
+    end
+    locBar:Hide()
+    f.locBar = locBar
 
     local colBar = UI.Frame("Frame", nil, f)
     colBar:SetHeight(24)
@@ -1268,13 +1416,18 @@ function ns.CreateWindow()
     f.next = UI.Button(f, ns.T("next"), 140, function() ns.NextMove() end); f.next:SetPoint("BOTTOMRIGHT", -16, 40)
     f.cancel = UI.Button(f, ns.T("stop"), 65, function() ns.moveQueue = nil; ns.Refresh() end); f.cancel:SetPoint("RIGHT", f.next, "LEFT", -5, 0)
     f.scan = UI.Button(f, ns.T("scan"), 155, function() ns.Auction.Start("full") end); f.scan:SetPoint("BOTTOMLEFT", 16, 40)
+    attachSimpleTip(f.scan, function() return ns.T("scan") end, "scanFullTip", "ANCHOR_TOP")
     f.bagScan = UI.Button(f, ns.T("bagScan"), 155, function() ns.Auction.Start("bags") end); f.bagScan:SetPoint("LEFT", f.scan, "RIGHT", 6, 0)
+    attachSimpleTip(f.bagScan, function() return ns.T("bagScan") end, "scanBagsTip", "ANCHOR_TOP")
     f.stopScan = UI.Button(f, ns.T("stop"), 70, function() ns.Auction.Stop() end); f.stopScan:SetPoint("LEFT", f.bagScan, "RIGHT", 6, 0)
+    attachSimpleTip(f.stopScan, function() return ns.T("stop") end, "stopScanTip", "ANCHOR_TOP")
 
     f.clearNew = UI.Button(f, ns.T("new") .. " ✓", 110, function() ns.newItems = {}; ns.Refresh() end); f.clearNew:SetPoint("BOTTOMRIGHT", -16, 10)
+    attachSimpleTip(f.clearNew, function() return ns.T("new") end, "clearNewTip", "ANCHOR_TOP")
     f.buyBank = UI.Button(f, "+ " .. ns.T("bank"), 110, function()
         if ns.state.bank and not API.InCombat() and BuyBankSlot then BuyBankSlot() end
     end); f.buyBank:SetPoint("BOTTOMRIGHT", -16, 10)
+    attachSimpleTip(f.buyBank, function() return "+ " .. ns.T("bank") end, "buyBankTip", "ANCHOR_TOP")
     f.sort = UI.Button(f, ns.Text("sort"), 72, function() ns.SortStorage() end); f.sort:SetPoint("BOTTOMRIGHT", -130, 10)
     f.sort:HookScript("OnEnter", function(self)
         GameTooltip:SetOwner(self, "ANCHOR_TOP"); GameTooltip:AddLine(ns.Text("sortHelp"), 1, 1, 1, true); GameTooltip:Show()
@@ -1429,7 +1582,7 @@ function ns.BagLayout()
     local layout = { lanes = lanes, columns = {}, widths = {}, offsets = {} }
     local contentWidth = columns * step - lanes * 4 + (lanes - 1) * 10
 
-    layout.width = math.max(500, 41 * (ns.bagBarCount or 7) + 270, contentWidth + 176)
+    layout.width = math.max(560, 41 * (ns.bagBarCount or 7) + 270, contentWidth + 176)
     layout.contentWidth = layout.width - 176
     local spare = layout.contentWidth - contentWidth
     local x = 0
@@ -1714,6 +1867,7 @@ function ns.Render(bagChange)
     if ns.Skin and ns.Skin.WindowAlpha then ns.Skin.WindowAlpha(f, winOpacity) end
     if f.headerBg then f.headerBg:SetAlpha((UI.Theme.panel[4] or .96) * winOpacity) end
     local prices = ns.mode == "prices"
+    local allAlts = (not prices) and ns.IsAllCharacters and ns.IsAllCharacters()
     f.character:SetWidth(desiredWidth - 32); f.character.text:SetWidth(desiredWidth - 88)
     if prices then
         f.ahFilterBtn:Show()
@@ -1723,13 +1877,13 @@ function ns.Render(bagChange)
         UI.Selected(f.ahFilterBtn, fltOn)
         f.search:ClearAllPoints()
         f.search:SetPoint("RIGHT", f.ahFilterBtn, "LEFT", -6, 0)
-        f.search:SetWidth(math.max(120, desiredWidth - 456))
+        f.search:SetWidth(math.max(80, desiredWidth - 450))
     else
         f.ahFilterBtn:Hide()
         if f.ahFilterMenu then f.ahFilterMenu:Hide() end
         f.search:ClearAllPoints()
         f.search:SetPoint("TOPRIGHT", -16, -66)
-        f.search:SetWidth(desiredWidth - 374)
+        f.search:SetWidth(math.max(80, desiredWidth - 368))
     end
     f.status:SetWidth(desiredWidth - 32)
     f.footer:SetWidth(desiredWidth - 32); f.queue:SetWidth(desiredWidth - 250); f.emptyMessage:SetWidth(desiredWidth - 64)
@@ -1746,7 +1900,7 @@ function ns.Render(bagChange)
         UI.SetIcon(f.character, UI.icons.characters)
         if f.character.icon then f.character.icon:SetTexCoord(0, 1, 0, 1) end
     else
-        f.character.text:SetText(ns.selected .. " ▾")
+        f.character.text:SetText((ns.FormatCharacterLabel and ns.FormatCharacterLabel(ns.selected) or ns.selected) .. " ▾")
         UI.CharacterIcons(f.character, ns.db.characters[ns.selected])
     end
     for key, button in pairs(f.tabs) do
@@ -1766,15 +1920,14 @@ function ns.Render(bagChange)
             ns.bagInfo[container.bag] = ns.BagFamilyInfo(kind, container.family, ns.storage, container.name)
         end
     end
-    local prices = ns.mode == "prices"
-    local allAlts = (not prices) and ns.IsAllCharacters and ns.IsAllCharacters()
-    local model, err, allSidebar, allHits, allItems = {}, nil, nil, 0, 0
+    local model, err, allSidebar, allHits, allItems, allLocCounts = {}, nil, nil, 0, 0, nil
     if not prices then
         if allAlts then
             local filterChar = type(ns.filterCategory) == "string" and ns.filterCategory:match("^char:(.+)$") or nil
-            allSidebar, err, allHits, allItems = ns.Search.AllCharacters(f.search:GetText(), nil)
+            local locFilter = ns.allCharLoc
+            allSidebar, err, allHits, allItems, allLocCounts = ns.Search.AllCharacters(f.search:GetText(), nil, locFilter)
             if filterChar and not err then
-                model, err, allHits, allItems = ns.Search.AllCharacters(f.search:GetText(), filterChar)
+                model, err, allHits, allItems, allLocCounts = ns.Search.AllCharacters(f.search:GetText(), filterChar, locFilter)
             else
                 model = allSidebar
             end
@@ -1786,10 +1939,18 @@ function ns.Render(bagChange)
     local graphID = prices and ns.PriceCatalog.selected or nil
     local graphHeight = graphID and (ns.PriceGraph.HEIGHT + 8) or 0
     local colHeaderH = prices and 26 or 0
-    local layoutKey = prices and (graphID and "graph" or "prices") or "bags"
+    local locBarH = allAlts and 28 or 0
+    local layoutKey = prices and (graphID and "graph" or "prices") or (allAlts and "allAlts" or "bags")
     if f.priceLayout ~= layoutKey then
         f.priceLayout = layoutKey
-        ns.scroll:ClearAllPoints(); ns.scroll:SetPoint("TOPLEFT", 148, -159 - graphHeight - colHeaderH); ns.scroll:SetPoint("BOTTOMRIGHT", -28, 100)
+        ns.scroll:ClearAllPoints(); ns.scroll:SetPoint("TOPLEFT", 148, -159 - graphHeight - colHeaderH - locBarH); ns.scroll:SetPoint("BOTTOMRIGHT", -28, 100)
+    end
+    if f.locBar then
+        if allAlts then
+            renderLocBar(f, desiredWidth, allLocCounts)
+        else
+            f.locBar:Hide()
+        end
     end
     if f.priceColBar then
         if prices then
@@ -1816,7 +1977,8 @@ function ns.Render(bagChange)
     else renderSidebar(model); renderBags(snapshot) end
     local readOnly = not API.UsableSnapshot()
     if allAlts then
-        f.status:SetText(err and (ns.Text("queryError") .. err) or ns.Text("allAltsStatus"))
+        local locSuffix = ns.allCharLoc and (" · " .. ns.Search.LocationLabel(ns.allCharLoc)) or ""
+        f.status:SetText(err and (ns.Text("queryError") .. err) or (ns.Text("allAltsStatus") .. locSuffix))
     else
         f.status:SetText(err and (ns.Text("queryError") .. err) or
             ((readOnly and ns.Text("readonly") .. " · " or "") .. ns.T(ns.storage) .. " · " .. stamp(snapshot and snapshot.time)))
@@ -2048,7 +2210,7 @@ function ns.Render(bagChange)
     end
 
     local desiredHeight = ns.cfg.windowHeight and (math.max(399, ns.cfg.windowHeight) + graphHeight)
-        or math.max(399, math.min(669 + graphHeight, math.max(h + 272 + graphHeight, (ns.sidebarHeight or 0) + 265)))
+        or math.max(399, math.min(669 + graphHeight, math.max(h + 272 + graphHeight + locBarH, (ns.sidebarHeight or 0) + 265)))
     ns.ResizeWindow(desiredWidth, desiredHeight)
     syncScrollBar()
     if ns.RefreshDisenchant then ns.RefreshDisenchant() end

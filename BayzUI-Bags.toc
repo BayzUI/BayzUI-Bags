@@ -58,6 +58,8 @@ Modules\AuctionSellList.lua
 UI\Window.lua
 Modules\Disenchant.lua
 Modules\QuickJunk.lua
+Modules\MailHelper.lua
+Modules\AutoRestock.lua
 UI\LanguageDropdown.lua
 UI\Options.lua
 UI\BlizzardPanel.lua

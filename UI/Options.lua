@@ -36,6 +36,7 @@ function ns.SetLanguage(value)
     ns.PriceCatalog.current = nil
     if ns.menu then ns.menu:Hide() end
     if ns.characterCombo then ns.characterCombo:Hide() end
+    if ns.MailHelper then ns.MailHelper.RefreshUI() end
     ns.UpdateOptions()
     ns.Refresh()
 end
@@ -122,6 +123,14 @@ local function ensureWindow()
                             toggleRow("tradeWhisper", "거래 내역 귓속말", "Whisper trade summary",
                                 "다른 플레이어와 거래를 마치면 주고받은 물건과 금액을 상대에게 귓속말로 보냅니다.",
                                 "After a trade with another player, whispers them what was given and received."),
+                            toggleRow("mailHelper", "우편함 편의 (모두 받기 · 부캐 선택)", "Mailbox helper (Open all & alt list)",
+                                "우편함에서 대금 청구(COD)를 제외한 모든 우편을 한 번에 받고, 보낼 때 같은 서버·진영 부캐를 클릭으로 선택할 수 있습니다.",
+                                "Adds an Open All button (safely skipping COD mail) and a one-click alt recipient picker to the mailbox.",
+                                function() if ns.MailHelper then ns.MailHelper.RefreshUI() end end),
+                            toggleRow("autoRestock", "상인 소모품·재료 목표 수량 자동 보충", "Merchant auto-restock (consumables & reagents)",
+                                "상인 창을 열면 지정한 목표 수량까지 부족한 소모품·재료를 자동 구매합니다. Shift를 누른 채 열면 건너뜁니다.",
+                                "Automatically buys missing configured consumables and reagents up to target quantities when opening a vendor. Hold Shift to skip.",
+                                function() if ns.AutoRestock then ns.AutoRestock.RefreshUI() end end),
                             toggleRow("quickJunkBar", "최저가 잡템 빠른 삭제 바", "Low-space quick-junk bar",
                                 "가방 빈 칸이 기준 이하로 줄면 가장 싼 잡템을 띄워 Ctrl+클릭으로 바로 파괴할 수 있습니다. 휠클릭으로 영구 제외합니다.",
                                 "Shows cheapest junk stacks when free bag slots run low. Ctrl+Click destroys; Middle-Click excludes.",

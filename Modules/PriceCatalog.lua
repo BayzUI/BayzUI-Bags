@@ -599,7 +599,7 @@ function Catalog.ToggleSort(key)
     ns.Refresh()
 end
 
-local BUDGET, BUDGET_COMBAT = 4, 1.5
+local BUDGET, BUDGET_COMBAT = 2.5, 1.5
 local ON_THE_WAY, ANSWER_WAIT, ASK_TRIES = 40, 8, 2
 local FILL_DELAY, FILL_GAP, FILL_ASK, FILL_LOOK = 60, .5, 5, 300
 
@@ -753,7 +753,9 @@ function Catalog.SortCurrent(c)
     table.sort(c.rows, function(a, b)
         if a == b then return false end
         local ka, kb = keyCache[a], keyCache[b]
-        if ka ~= nil and kb ~= nil and ka ~= kb then
+        if ka ~= kb then
+            if ka == nil then return false end
+            if kb == nil then return true end
             if asc then return ka < kb end
             return ka > kb
         end
@@ -839,7 +841,7 @@ end
 
 function Catalog.MetadataReady(id)
     local market = ns.db and ns.db.markets[ns.market]
-    if market and market.items and market.items[id] then remember(id, (ns.API.Info(id))) end
+    if market and market.items and market.items[id] and not nameStore()[id] then remember(id, (ns.API.Info(id))) end
     local c = Catalog.current
     if c and c.predicate then
         settle(c, id, true)

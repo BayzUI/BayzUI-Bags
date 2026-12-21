@@ -147,11 +147,15 @@ function Search.LocationLabel(loc)
     return tostring(loc or "")
 end
 
-function Search.AllCharacters(query, filterChar)
+function Search.AllCharacters(query, filterChar, locFilter)
+    local locTotals = { all = 0, bags = 0, bank = 0, mail = 0, equipped = 0 }
     local predicate, err = Search.Compile(query or "", true)
-    if not predicate then return {}, err, 0, 0 end
+    if not predicate then return {}, err, 0, 0, locTotals end
     local chars = ns.db and ns.db.characters
-    if type(chars) ~= "table" then return {}, nil, 0, 0 end
+    if type(chars) ~= "table" then return {}, nil, 0, 0, locTotals end
+
+    local wantLoc = type(locFilter) == "string" and locFilter:lower() or nil
+    if wantLoc == "" or wantLoc == "all" then wantLoc = nil end
 
     local keys = {}
     for key, char in pairs(chars) do
@@ -171,7 +175,7 @@ function Search.AllCharacters(query, filterChar)
     local sortByQuality = ns.cfg and ns.cfg.itemSort == "quality"
     for _, charKey in ipairs(keys) do
         local char = chars[charKey]
-        local shortName = charKey:match("^(.-) %- ") or charKey
+        local shortName = charKey:match("^(.-)%s*%-%s*.*$") or charKey
         local hits, merged = {}, {}
         local countsByLoc = { bags = 0, bank = 0, mail = 0, equipped = 0 }
         local charCount, charValue = 0, 0
@@ -189,6 +193,10 @@ function Search.AllCharacters(query, filterChar)
             e.charKey = charKey
             e.charName = shortName
             if not predicate(e) then return end
+
+            locTotals[loc] = (locTotals[loc] or 0) + e.count
+            locTotals.all = locTotals.all + e.count
+            if wantLoc and loc ~= wantLoc then return end
 
             local mergeKey = loc .. ":" .. tostring(e.link or id)
             local existing = merged[mergeKey]
@@ -240,7 +248,8 @@ function Search.AllCharacters(query, filterChar)
                 local la, lb = LOC_ORDER[a.location] or 9, LOC_ORDER[b.location] or 9
                 if la ~= lb then return la < lb end
                 if sortByQuality and (a.quality or 1) ~= (b.quality or 1) then return (a.quality or 1) > (b.quality or 1) end
-                if a.name ~= b.name then return (a.name or "") < (b.name or "") end
+                local na, nb = a.name or "", b.name or ""
+                if na ~= nb then return na < nb end
                 if (a.quality or 1) ~= (b.quality or 1) then return (a.quality or 1) > (b.quality or 1) end
                 return (a.id or 0) < (b.id or 0)
             end)
@@ -264,5 +273,5 @@ function Search.AllCharacters(query, filterChar)
             totalItems = totalItems + charCount
         end
     end
-    return sections, nil, totalHits, totalItems
+    return sections, nil, totalHits, totalItems, locTotals
 end

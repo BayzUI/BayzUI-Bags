@@ -503,7 +503,7 @@ local function readRow(j, index)
 end
 
 local RETRY_STALLS, RETRY_MAX = 4, 30
-local SCAN_BUDGET_MS = 8
+local SCAN_BUDGET_MS = 3.5
 function AH.KeepRetrying(j, before, after)
     if after <= 0 then return false end
     j.stalls = (after < before) and 0 or ((j.stalls or 0) + 1)

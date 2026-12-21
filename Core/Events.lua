@@ -287,7 +287,9 @@ frame:SetScript("OnEvent", function(_, event, arg, success)
         if event == "BAG_CONTAINER_UPDATE" or event == "BANK_TABS_CHANGED" then
             ns.WarmSecureSlots("bags"); ns.WarmSecureSlots("bank")
         end
-    elseif event == "BAG_UPDATE_COOLDOWN" then ns.viewDirty = true; if wake then wake() end
+    elseif event == "BAG_UPDATE_COOLDOWN" then
+        ns.viewDirty = true
+        if wake and ns.window and ns.window:IsShown() then wake() end
     elseif event == "GET_ITEM_INFO_RECEIVED" or event == "ITEM_DATA_LOAD_RESULT" then
 
         if success ~= false then
@@ -329,26 +331,28 @@ frame:SetScript("OnEvent", function(_, event, arg, success)
         if wake then wake() end
     elseif event == "AUCTION_ITEM_LIST_UPDATE" then ns.Auction.Results(false); if wake then wake() end
     elseif event == "REPLICATE_ITEM_LIST_UPDATE" then ns.Auction.Results(true); if wake then wake() end
-    elseif event == "PLAYER_REGEN_DISABLED" then ns.moveQueue = nil; ns.Refresh()
+    elseif event == "PLAYER_REGEN_DISABLED" then ns.moveQueue = nil; if ns.MailHelper then ns.MailHelper.StopOpenAll("combat") end; ns.Refresh()
     elseif event == "PLAYER_REGEN_ENABLED" then
         ns.AfterCombat()
         ns.SyncBagParking()
         ns.WarmSecureSlots("bags"); ns.WarmSecureSlots("bank")
         if wake then wake() end
     elseif event == "PLAYER_LOGOUT" then ns.ScanStorage("bags"); ns.ScanEquipped(); if ns.state.bank then ns.ScanStorage("bank") end
-    elseif event == "MERCHANT_SHOW" then ns.state.merchant = true; ns.Merchant.OnShow(); if wake then wake() end
-    elseif event == "MERCHANT_CLOSED" then ns.state.merchant = false; ns.Merchant.OnClosed(); ns.moveQueue = nil; ns.Refresh()
-    elseif event == "MAIL_SHOW" then ns.state.mail = true; ns.ScanMail(); if wake then wake() end
+    elseif event == "MERCHANT_SHOW" then ns.state.merchant = true; ns.Merchant.OnShow(); if ns.AutoRestock then ns.AutoRestock.OnMerchantShow() end; if wake then wake() end
+    elseif event == "MERCHANT_CLOSED" then ns.state.merchant = false; ns.Merchant.OnClosed(); if ns.AutoRestock then ns.AutoRestock.OnMerchantClosed() end; ns.moveQueue = nil; ns.Refresh()
+    elseif event == "MAIL_SHOW" then ns.state.mail = true; ns.ScanMail(); if ns.MailHelper then ns.MailHelper.OnMailShow() end; if wake then wake() end
     elseif event == "MAIL_INBOX_UPDATE" then
+        if ns.MailHelper then ns.MailHelper.OnInboxUpdate() end
         if ns.ScanMail() and ns.window and ns.window:IsShown() then ns.viewDirty = true; if wake then wake() end end
-    elseif event == "MAIL_CLOSED" then ns.state.mail = false; ns.moveQueue = nil; ns.Refresh()
+    elseif event == "MAIL_CLOSED" then ns.state.mail = false; ns.moveQueue = nil; if ns.MailHelper then ns.MailHelper.OnMailClosed() end; ns.Refresh()
     elseif event == "TRADE_SHOW" then ns.state.trade = true; if wake then wake() end
     elseif event == "TRADE_CLOSED" then ns.state.trade = false; ns.moveQueue = nil; ns.Refresh()
     elseif event == "PLAYER_INTERACTION_MANAGER_FRAME_HIDE" then
         local key = closedInteraction(arg)
         if key and ns.state[key] then
             ns.state[key] = false; ns.moveQueue = nil
-            if key == "merchant" then ns.Merchant.OnClosed() end
+            if key == "merchant" then ns.Merchant.OnClosed(); if ns.AutoRestock then ns.AutoRestock.OnMerchantClosed() end
+            elseif key == "mail" and ns.MailHelper then ns.MailHelper.OnMailClosed() end
             ns.Refresh()
         end
     end
@@ -368,8 +372,13 @@ local function hasActiveWork()
     if ns.PriceCatalog and ns.PriceCatalog.HasWork and ns.PriceCatalog.HasWork() then return true end
     return false
 end
+local function overFrameBudget(clock, frameStart)
+    return frameStart ~= nil and (clock() - frameStart) >= 3.5
+end
 local function onUpdate(_, dt)
     if not ns.ready then return end
+    local clock = type(debugprofilestop) == "function" and debugprofilestop or nil
+    local frameStart = clock and clock() or nil
     elapsed, scanElapsed, shareElapsed = elapsed + dt, scanElapsed + dt, shareElapsed + dt
 
     local winShown = ns.window and ns.window:IsShown()
@@ -377,17 +386,19 @@ local function onUpdate(_, dt)
         ns.NoHoldFor(1)
     end
     ns.PriceCatalog.Tick()
-    ns.History.Tick()
-    if ns.priceScrollDirty then ns.priceScrollDirty = false; ns.Refresh() end
-    if ns.Auction.syncWork then
-        ns.Auction.SyncPrices(); shareElapsed = 0
-    elseif ns.Auction.syncDirty then
-        shareElapsed = 0; ns.Auction.SyncPrices()
-    elseif shareElapsed >= 1 then
-        shareElapsed = 0
-        if ns.state.auction or winShown then ns.Auction.SyncPrices() end
+    if not overFrameBudget(clock, frameStart) then ns.History.Tick() end
+    if ns.priceScrollDirty and not overFrameBudget(clock, frameStart) then ns.priceScrollDirty = false; ns.Refresh() end
+    if not overFrameBudget(clock, frameStart) then
+        if ns.Auction.syncWork then
+            ns.Auction.SyncPrices(); shareElapsed = 0
+        elseif ns.Auction.syncDirty then
+            shareElapsed = 0; ns.Auction.SyncPrices()
+        elseif shareElapsed >= 1 then
+            shareElapsed = 0
+            if ns.state.auction or winShown then ns.Auction.SyncPrices() end
+        end
     end
-    if elapsed >= .15 then
+    if elapsed >= .15 and not overFrameBudget(clock, frameStart) then
         elapsed = 0
         if parkingPending then ns.SyncBagParking() end
         if ns.moveQueue then ns.TickMove() end
@@ -397,13 +408,13 @@ local function onUpdate(_, dt)
             if ns.state.bank then ns.ScanStorage("bank") end
             ns.viewDirty = true
         end
-        if ns.viewDirty then
+        if ns.viewDirty and not overFrameBudget(clock, frameStart) then
             ns.viewDirty = false; ns.Refresh(true)
         elseif ns.holdPending and not ns.HoldPlaces() then
             ns.holdPending = false; ns.Refresh()
         end
     end
-    if ns.Auction.job then
+    if ns.Auction.job and not overFrameBudget(clock, frameStart) then
         if ns.Auction.job.reading then
             scanElapsed = 0
             ns.Auction.Tick()
