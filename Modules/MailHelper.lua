@@ -616,7 +616,7 @@ local function ensureUI()
             tip:SetOwner(self, "ANCHOR_TOP")
             tip:SetText(ns.Text("mailAlts"), UI.Theme.accent[1], UI.Theme.accent[2], UI.Theme.accent[3])
             tip:AddLine(ns.Text("mailAltsTip"), 1, 1, 1, true)
-            local alts = MailHelper.SameRealmAlts()
+            local alts = MailHelper.AltRecipients()
             if #alts == 0 then
                 tip:AddLine(ns.Text("mailNoAlts"), 0.65, 0.72, 0.78, true)
             end

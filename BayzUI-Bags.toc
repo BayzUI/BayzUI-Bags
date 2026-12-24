@@ -1,4 +1,4 @@
-## Interface: 16001
+## Interface: 16001, 16002
 ## Title: BayzUI - Bags
 ## Title-enUS: BayzUI - Bags
 ## Title-koKR: BayzUI - Bags

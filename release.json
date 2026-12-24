@@ -1,6 +1,6 @@
 {
   "addon": "BayzUI-Bags",
   "project_id": 1757680,
-  "interface": "16001",
+  "interface": "16001, 16002",
   "game_version": "1.60.1"
 }
