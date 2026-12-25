@@ -345,7 +345,13 @@ local function ensureWindow()
                                     ns.cfg.optionsPoint = nil
                                     if ns.window then
                                         ns.window:ClearAllPoints()
-                                        ns.window:SetPoint("TOPLEFT", UIParent, "TOPLEFT", 40, -100)
+                                        if ns.cfg.firstLayout then
+                                            ns.FirstLayout(ns.cfg)
+                                            local p = ns.cfg.position
+                                            ns.window:SetPoint(p[1], UIParent, p[2], p[3], p[4])
+                                        else
+                                            ns.window:SetPoint("TOPLEFT", UIParent, "TOPLEFT", 40, -100)
+                                        end
                                         if ns.ResizeWindow then ns.ResizeWindow(ns.window:GetWidth(), ns.window:GetHeight()) end
                                     end
                                     if ns.AuctionTrade and ns.AuctionTrade.ResetPosition then ns.AuctionTrade.ResetPosition() end

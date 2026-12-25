@@ -41,9 +41,19 @@ function ns.TooltipMerchantSettings()
     return item
 end
 
+-- First install only: accounts that already have saved settings keep theirs (db.firstLayout marks the new ones).
+function ns.FirstLayout(settings)
+    settings.position = { "TOPLEFT", "TOPRIGHT", -893, -36 }
+end
+
 function ns.InitDB()
-    local db = type(BayzUI_BagsDB) == "table" and BayzUI_BagsDB or {}
+    local first = type(BayzUI_BagsDB) ~= "table"
+    local db = first and {} or BayzUI_BagsDB
     db.settings = type(db.settings) == "table" and db.settings or {}
+    if first then
+        db.settings.firstLayout = 1
+        ns.FirstLayout(db.settings)
+    end
     for k, v in pairs(ns.defaults) do
         if type(db.settings[k]) ~= type(v) then db.settings[k] = ns.Copy(v) end
     end
