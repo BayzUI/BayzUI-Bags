@@ -58,10 +58,10 @@ end
 
 local function knownName(id, link)
     local name = API.Info(link or id)
-    if type(name) == "string" and name ~= "" and not (issecretvalue and issecretvalue(name)) then return name end
+    if type(name) == "string" and not (issecretvalue and issecretvalue(name)) and name ~= "" then return name end
     if C_Item and C_Item.GetItemNameByID then
         local ok, byID = pcall(C_Item.GetItemNameByID, id)
-        if ok and type(byID) == "string" and byID ~= "" and not (issecretvalue and issecretvalue(byID)) then return byID end
+        if ok and type(byID) == "string" and not (issecretvalue and issecretvalue(byID)) and byID ~= "" then return byID end
     end
     if C_Item and C_Item.RequestLoadItemDataByID and id then pcall(C_Item.RequestLoadItemDataByID, id) end
     return nil
