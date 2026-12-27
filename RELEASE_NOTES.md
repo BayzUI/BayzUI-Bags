@@ -1,9 +1,7 @@
-# v1.0.7
+# v1.0.8
 
 ### 한국어
-- 추가: 새 제작법에 쓰이는 재료 6가지의 전문기술 표시.
-- 수정: 푸른 사파이어 등 재료 일부에 마법부여 표시가 빠져 있던 문제.
+- 수정: 애드온 아이콘과 설정의 "가방 열기"가 `/bzb` 명령어와 똑같이 가방을 열고 닫습니다.
 
 ### English
-- Added: profession marks for six materials used by the new recipes.
-- Fixed: the enchanting mark was missing on some materials, such as Blue Sapphire.
+- Fixed: the addon icon and "Open Bags" in the settings now open and close the bags exactly like `/bzb`.
