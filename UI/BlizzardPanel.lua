@@ -27,7 +27,7 @@ local function register()
                 if ns.OpenOptions then ns.OpenOptions() else ns.ToggleOptions() end
             end,
             onMain = function()
-                if ns.window then ns.window:SetShown(not ns.window:IsShown()) end
+                ns.Toggle()
             end,
             hint = {
                 "채팅창에 /bzb (가방) 또는 /bzb settings (설정)를 입력해도 열립니다.",
