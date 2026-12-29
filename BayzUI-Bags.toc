@@ -40,7 +40,9 @@ Core\Locales.lua
 Core\API.lua
 Modules\Locks.lua
 Data\Reagents.lua
+Data\QuestItems.lua
 Modules\Search.lua
+Modules\QuestItems.lua
 Modules\Inventory.lua
 Modules\Model.lua
 Modules\Actions.lua

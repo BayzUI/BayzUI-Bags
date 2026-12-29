@@ -429,6 +429,34 @@ local function sendWhisper(text, target)
     local send = (C_ChatInfo and C_ChatInfo.SendChatMessage) or _G.SendChatMessage
     if type(send) == "function" then pcall(send, text, "WHISPER", nil, target) end
 end
+-- 전투 중에는 귓속말이 막히므로 모아 두었다가 전투가 끝나면 순서대로 보낸다.
+local waitingWhispers, whisperRetry = {}, false
+local function whisperLocked()
+    if InCombatLockdown and InCombatLockdown() then return true end
+    if C_ChatInfo and type(C_ChatInfo.InChatMessagingLockdown) == "function" then
+        local ok, locked = pcall(C_ChatInfo.InChatMessagingLockdown)
+        if ok and locked == true then return true end
+    end
+    return false
+end
+local flushWhispers
+function flushWhispers()
+    if #waitingWhispers == 0 then return end
+    if whisperLocked() then
+        -- 전투는 끝났는데 채팅만 아직 막혀 있으면 잠시 뒤 다시 본다.
+        if not whisperRetry and not (InCombatLockdown and InCombatLockdown()) then
+            whisperRetry = true
+            after(3, function() whisperRetry = false; flushWhispers() end)
+        end
+        return
+    end
+    local list = waitingWhispers
+    waitingWhispers = {}
+    for _, w in ipairs(list) do sendWhisper(w[1], w[2]) end
+end
+local function queueWhisper(text, target)
+    waitingWhispers[#waitingWhispers + 1] = { text, target }
+end
 local function tradeCompleted()
     local t = trade
     if not t or t.reported then return end
@@ -447,18 +475,20 @@ local function tradeCompleted()
         local lines = {}
         for _, l in ipairs(whisperLines(ns.Text("tradeWhisperGive"), #give > 0 and give or { none })) do lines[#lines + 1] = l end
         for _, l in ipairs(whisperLines(ns.Text("tradeWhisperGet"), #get > 0 and get or { none })) do lines[#lines + 1] = l end
-        for _, l in ipairs(lines) do sendWhisper(l, t.name) end
+        for _, l in ipairs(lines) do queueWhisper(l, t.name) end
+        flushWhispers()
     end
 end
 
 local frame = CreateFrame("Frame")
 for _, event in ipairs({ "PLAYER_LOGIN", "PLAYER_MONEY", "CHAT_MSG_MONEY", "QUEST_TURNED_IN", "MERCHANT_SHOW", "MERCHANT_CLOSED",
     "TRADE_SHOW", "TRADE_CLOSED", "TRADE_PLAYER_ITEM_CHANGED", "TRADE_TARGET_ITEM_CHANGED", "TRADE_MONEY_CHANGED",
-    "TRADE_ACCEPT_UPDATE", "UI_INFO_MESSAGE", "UI_ERROR_MESSAGE", "CHAT_MSG_SYSTEM" }) do
+    "TRADE_ACCEPT_UPDATE", "UI_INFO_MESSAGE", "UI_ERROR_MESSAGE", "CHAT_MSG_SYSTEM", "PLAYER_REGEN_ENABLED" }) do
     pcall(frame.RegisterEvent, frame, event)
 end
 frame:SetScript("OnEvent", function(_, event, a1, a2)
     if event == "PLAYER_MONEY" then onMoney()
+    elseif event == "PLAYER_REGEN_ENABLED" then flushWhispers()
     elseif event == "PLAYER_LOGIN" then
         money = call(GetMoney)
         sessionStartAt = now()

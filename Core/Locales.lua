@@ -32,6 +32,10 @@ end
 ns.LangIndex = langIndex
 ns.text = {
     itemNote = { "아이템 메모", "Item note", "Gegenstandsnotiz", "Note d’objet", "Nota de objeto", "Заметка", "物品备注", "物品備註" },
+    questDone = { "다 쓴 퀘스트 아이템", "Finished quest item",
+        "Erledigter Questgegenstand", "Objet de quête terminé",
+        "Objeto de misión terminado", "Отработанный предмет",
+        "已用完的任务物品", "已用完的任務物品" },
     noteTarget = { "가방에서 아이템을 여기에 끌어오세요.", "Drag an item here from your bags.",
         "Ziehe einen Gegenstand aus der Tasche hierher.", "Glissez ici un objet de votre sac.",
         "Arrastra aquí un objeto de tu bolsa.", "Перетащите сюда предмет из сумки.", "从背包拖入物品。", "從背包拖入物品。" },
@@ -669,6 +673,14 @@ local byEnglish = {
         "Автоматически блокирует полученную или имеющуюся экипировку из списка желаемого от случайной продажи или распыления.",
         "自动锁定新拾取或已拥有的心愿单装备，防止误卖或误分解。",
         "自動鎖定新拾取或已擁有的願望清單裝備，防止誤賣或誤分解。" },
+    ["Mark finished quest items"] = { "Erledigte Questgegenstände markieren", "Marquer les objets de quête terminés", "Marcar objetos de misión terminados", "Отмечать отработанные предметы заданий", "标记已用完的任务物品", "標記已用完的任務物品" },
+    ["Puts a green check on a quest item once every quest that needs it is done. Only certain ones are marked; nothing is deleted or sold for you."] = {
+        "Setzt einen grünen Haken auf einen Questgegenstand, sobald alle Quests dafür abgeschlossen sind. Nur sichere Fälle werden markiert; nichts wird gelöscht oder verkauft.",
+        "Ajoute une coche verte à un objet de quête quand toutes les quêtes qui le demandent sont finies. Seuls les cas certains sont marqués ; rien n’est supprimé ni vendu.",
+        "Pone una marca verde en un objeto de misión cuando todas las misiones que lo piden están completas. Solo se marcan los casos seguros; no se borra ni se vende nada.",
+        "Ставит зелёную галочку на предмет задания, когда выполнены все задания, где он нужен. Отмечаются только точные случаи; ничего не удаляется и не продаётся.",
+        "当需要该物品的任务全部完成后，在图标上显示绿色对勾。只标记确定的物品，不会自动删除或出售。",
+        "當需要該物品的任務全部完成後，在圖示上顯示綠色勾號。只標記確定的物品，不會自動刪除或出售。" },
     ["AH profit badge (≥ 2× vendor)"] = { "AH-Gewinn-Symbol (≥ 2× Händler)", "Badge profit HV (≥ 2× marchand)", "Insignia de ganancia (≥ 2× tienda)", "Значок выгоды аукциона (≥ 2× торговца)", "拍卖行高价标记（≥ 2× 商店价）", "拍賣場高價標記（≥ 2× 商店價）" },
     ["Shows a compact gold coin badge on unbound BoE and trade items whose cached auction price is at least twice the vendor sell price."] = {
         "Zeigt ein kompaktes Goldmünzen-Symbol auf ungebundenen BoE- und Handelsgegenständen mit mindestens doppeltem Auktionspreis gegenüber dem Händlerpreis.",

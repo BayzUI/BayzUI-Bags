@@ -158,6 +158,96 @@ function ns.LayoutLocked()
     end
     return false
 end
+-- The game's bag button hands the bank's type to UseContainerItem even with the bank closed. Once that value is
+-- tainted, every "use" from a bag is refused until a reload. While it is, a right click on a slot goes through the
+-- game's own action button, which uses the item by bag and slot and never reads the bank.
+-- (Its secure click works out of combat only, so in combat the slot keeps its normal click.)
+do
+    local guard, target
+    local driver = CreateFrame("Frame")
+    local function bankTypeTainted()
+        local bank = _G.BankFrame
+        local panel = type(bank) == "table" and bank.BankPanel
+        if type(panel) ~= "table" or type(issecurevariable) ~= "function" then return false end
+        local ok, secure = pcall(issecurevariable, panel, "bankType")
+        return ok and secure == false
+    end
+    local function modified()
+        return (IsAltKeyDown and IsAltKeyDown()) or (IsShiftKeyDown and IsShiftKeyDown()) or (IsControlKeyDown and IsControlKeyDown())
+    end
+    local function place(slot)
+        local parent = slot:GetParent()
+        return parent and parent:GetID(), slot:GetID()
+    end
+    local function wanted(slot)
+        if API.InCombat() or modified() or API.CursorBusy() or not API.UsableSnapshot() or ns.HandoverOpen() then return false end
+        local guild = _G.GuildBankFrame
+        if type(guild) == "table" and guild:IsShown() then return false end
+        if not bankTypeTainted() then return false end
+        local bag, index = place(slot)
+        if type(bag) ~= "number" or bag < 0 or not API.IsPlayerBag(bag) then return false end
+        local item = API.Item(bag, index)
+        if not item or not item.id then return false end
+        local equippable = C_Item and C_Item.IsEquippableItem
+        return not (type(equippable) == "function" and equippable(item.id))
+    end
+    local function release()
+        target = nil
+        if guard then guard:Hide() end
+    end
+    local function build()
+        if guard ~= nil then return guard or nil end
+        local ok, b = pcall(CreateFrame, "Button", "BayzUIBagsUseButton", ns.content, "InsecureActionButtonTemplate")
+        if not ok or not b or type(b.SetPassThroughButtons) ~= "function" or type(b.SetPropagateMouseMotion) ~= "function" then
+            guard = false
+            return nil
+        end
+        b:Hide()
+        b:RegisterForClicks("RightButtonUp")
+        b:SetPassThroughButtons("LeftButton", "MiddleButton", "Button4", "Button5")
+        b:SetPropagateMouseMotion(true)
+        b:SetAttribute("useOnKeyDown", false)
+        b:SetAttribute("type2", "item")
+        b:HookScript("PreClick", function(self)
+            local bag, index
+            if target and wanted(target) then bag, index = place(target) end
+            self:SetAttribute("item2", bag and (bag .. " " .. index) or nil)
+        end)
+        b:SetScript("OnLeave", function() if not (target and target:IsMouseOver()) then release() end end)
+        guard = b
+        return b
+    end
+    function ns.GuardUse(slot)
+        if not wanted(slot) then
+            if target == slot then release() end
+            return
+        end
+        local b = build()
+        if not b then return end
+        target = slot
+        b:ClearAllPoints(); b:SetAllPoints(slot)
+        b:SetFrameLevel(slot:GetFrameLevel() + 1)
+        b:Show()
+    end
+    function ns.HookUseGuard(slot)
+        slot:HookScript("OnEnter", ns.GuardUse)
+        slot:HookScript("OnLeave", function(self) if target == self and not self:IsMouseOver() then release() end end)
+        slot:HookScript("OnHide", function(self) if target == self then release() end end)
+    end
+    for _, ev in ipairs({ "MODIFIER_STATE_CHANGED", "PLAYER_REGEN_DISABLED", "PLAYER_REGEN_ENABLED", "CURSOR_CHANGED",
+        "MERCHANT_SHOW", "MERCHANT_CLOSED", "AUCTION_HOUSE_SHOW", "AUCTION_HOUSE_CLOSED", "BANKFRAME_OPENED", "BANKFRAME_CLOSED",
+        "MAIL_SHOW", "MAIL_CLOSED", "TRADE_SHOW", "TRADE_CLOSED" }) do
+        pcall(driver.RegisterEvent, driver, ev)
+    end
+    driver:SetScript("OnEvent", function(_, ev)
+        if ev == "PLAYER_REGEN_DISABLED" then return release() end
+        if not (ns.window and ns.window:IsShown()) then return release() end
+        for _, slot in pairs(secureSlots) do
+            if slot and slot:IsShown() and slot:IsMouseOver() then return ns.GuardUse(slot) end
+        end
+        release()
+    end)
+end
 local function secureSlot(bag, slot)
     local key = bag .. ":" .. slot
     local b = secureSlots[key]
@@ -183,6 +273,7 @@ local function secureSlot(bag, slot)
         local parent = self:GetParent()
         if parent and parent.GetID then ns.AuctionTrade.OnBagClick(parent:GetID(), self:GetID(), mouse) end
     end)
+    ns.HookUseGuard(button)
     button:Hide()
     secureSlots[key] = button
     return button
@@ -411,14 +502,32 @@ function ns.TooltipShowsTrend()
     local item = type(tooltip.db) == "table" and type(tooltip.db.item) == "table" and tooltip.db.item or ns.TooltipMerchantSettings()
     return not (item and item.showAuctionPrice == false)
 end
-local function enterItem(self)
+local function spentShown(e)
+    return e.questDone == true and ns.cfg ~= nil and ns.cfg.questDoneMark ~= false
+end
+local enterItem
+-- The first time the client shows an item it does not know yet, it writes the tooltip anew when the data arrives and
+-- the lines added here are gone: they are put back once.
+local function againWhenLoaded(self, e)
+    local cached = C_Item and C_Item.IsItemDataCachedByID
+    if self.waitedFor == e.id or type(cached) ~= "function" or not (C_Timer and C_Timer.After) then return end
+    local ok, known = pcall(cached, e.id)
+    if not ok or known ~= false then return end
+    self.waitedFor = e.id
+    C_Timer.After(.4, function()
+        if self.entry == e and GameTooltip:IsShown() and GameTooltip:IsOwned(self) then enterItem(self) end
+    end)
+end
+function enterItem(self)
     local e = self.entry
     if not e or e.empty then return end
+    if not API.UsableSnapshot() or e.location then againWhenLoaded(self, e) end
     GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
     ns.HoldTooltipTag(GameTooltip)
     if API.UsableSnapshot() and not e.location then GameTooltip:SetBagItem(e.bag, e.slot)
     elseif e.link then GameTooltip:SetHyperlink(e.link) end
     ns.AddTooltipInfo(GameTooltip, e.id)
+    if spentShown(e) then GameTooltip:AddLine(ns.Text("questDone"), .45, .95, .55, true) end
     if e.charName and e.locationText then
         GameTooltip:AddLine(e.charName .. " · " .. e.locationText, .72, .88, 1)
     end
@@ -736,6 +845,10 @@ function buildItemButton()
     end
     b.wishStar:SetText("★"); b.wishStar:SetTextColor(1.0, 0.84, 0.15); b.wishStar:Hide()
 
+    b.questDone = b:CreateTexture(nil, "OVERLAY", nil, 3); b.questDone:SetSize(13, 13)
+    b.questDone:SetPoint("TOPRIGHT", b.icon, "TOPRIGHT", 0, 0)
+    b.questDone:SetTexture("Interface\\RaidFrame\\ReadyCheck-Ready"); b.questDone:Hide()
+
     b.ahCoin = b:CreateTexture(nil, "OVERLAY", nil, 3); b.ahCoin:SetSize(10, 10)
     b.ahCoin:SetTexture("Interface\\MoneyFrame\\UI-GoldIcon"); b.ahCoin:Hide()
 
@@ -808,6 +921,7 @@ local function renderItem(e, index, x, y, width, height, list)
     if b.locBadge then b.locBadge:Hide() end
     b.lock:SetShown(not e.empty and e.id ~= nil and ns.Locks.IsLocked(e.id, e.charKey or ns.selected))
     b.questBang:SetShown(not e.empty and e.questStart == true)
+    b.questDone:SetShown(not e.empty and spentShown(e))
     applyItemBadges(b, e)
     local showEdge = (bagKind == "reagent" or bagKind == "special")
     if showEdge and b.bagEdge.SetBackdropBorderColor then
@@ -1732,6 +1846,7 @@ local function drawInPlace(b, e)
     b.fresh:SetShown(ns.storage == "bags" and ns.selected == ns.player and ns.newItems[e.id] == true)
     b.lock:SetShown(e.id ~= nil and ns.Locks.IsLocked(e.id, ns.selected))
     b.questBang:SetShown(e.questStart == true)
+    b.questDone:SetShown(not e.empty and spentShown(e))
     applyItemBadges(b, e)
     if b.secure then b.secure.bzEntry = e end
 end
@@ -1840,7 +1955,7 @@ local function renderHold(f)
                 e.count, e.locked = 0, false
                 if not place[5] then placeButton(b, place[1], place[2], place[3], place[4], true) end
                 b.count:SetText(""); b.icon:SetAlpha(.18)
-                b.lock:Hide(); b.questBang:Hide(); b.fresh:Hide(); b.level:SetText(""); b.tag:SetText("")
+                b.lock:Hide(); b.questBang:Hide(); b.questDone:Hide(); b.fresh:Hide(); b.level:SetText(""); b.tag:SetText("")
                 if b.upgradeArrow then b.upgradeArrow:Hide() end
                 if b.wishStar then b.wishStar:Hide() end
                 if b.ahCoin then b.ahCoin:Hide() end

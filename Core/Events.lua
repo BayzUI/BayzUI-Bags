@@ -11,7 +11,7 @@ local events = { "ADDON_LOADED", "PLAYER_LOGIN", "PLAYER_LOGOUT", "PLAYER_ENTERI
     "GET_ITEM_INFO_RECEIVED", "ITEM_DATA_LOAD_RESULT", "PLAYER_MONEY", "BANKFRAME_OPENED", "BANKFRAME_CLOSED", "PLAYERBANKSLOTS_CHANGED", "BAG_CONTAINER_UPDATE", "BANK_TABS_CHANGED",
     "AUCTION_HOUSE_SHOW", "AUCTION_HOUSE_CLOSED", "AUCTION_ITEM_LIST_UPDATE", "REPLICATE_ITEM_LIST_UPDATE",
     "MERCHANT_SHOW", "MERCHANT_CLOSED", "MAIL_SHOW", "MAIL_CLOSED", "MAIL_INBOX_UPDATE", "TRADE_SHOW", "TRADE_CLOSED", "PLAYER_REGEN_DISABLED", "PLAYER_REGEN_ENABLED", "PLAYER_EQUIPMENT_CHANGED", "BAG_UPDATE_COOLDOWN",
-    "QUEST_ACCEPTED", "QUEST_REMOVED", "PLAYER_INTERACTION_MANAGER_FRAME_HIDE", "CURRENCY_DISPLAY_UPDATE" }
+    "QUEST_ACCEPTED", "QUEST_REMOVED", "QUEST_TURNED_IN", "PLAYER_INTERACTION_MANAGER_FRAME_HIDE", "CURRENCY_DISPLAY_UPDATE" }
 for _, event in ipairs(events) do pcall(frame.RegisterEvent, frame, event) end
 
 local function currenciesPicked()
@@ -49,7 +49,11 @@ local function frameToken(f)
     return name or f
 end
 
-local parking = CreateFrame("Frame"); parking:Hide()
+local parking = _G.ContainerFrameContainer
+if type(parking) ~= "table" or type(parking.SetParent) ~= "function" then
+    parking = CreateFrame("Frame"); parking:Hide()
+end
+local holderHidden = false
 local parkedFrom = {}
 local bagFrameNames = {}
 local parkingPending = false
@@ -61,7 +65,7 @@ end
 local function isParked(f) return f:GetParent() == parking end
 local function parked()
     local f = combinedBags()
-    return f ~= nil and isParked(f)
+    return f ~= nil and isParked(f) and not parking:IsShown()
 end
 local function setParent(f, parent)
     local keep = FrameUtil and FrameUtil.SetParentMaintainRenderLayering
@@ -74,7 +78,7 @@ end
 local function syncBagFrame(f, want)
     if type(f) ~= "table" or type(f.SetParent) ~= "function" then return false end
     local already = isParked(f)
-    if already == want then return false end
+    if already == want or (not want and not parkedFrom[f]) then return false end
     if locked(f) or f:IsShown() then return true end
     if want then
         parkedFrom[f] = f:GetParent()
@@ -84,9 +88,24 @@ local function syncBagFrame(f, want)
     end
     return false
 end
+local function openInParking(f)
+    return type(f) == "table" and type(f.SetParent) == "function" and isParked(f) and f:IsShown()
+end
+local function syncHolder(want, anyOpen)
+    if want then
+        if not parking:IsShown() then return false end
+    elseif not holderHidden then
+        return false
+    end
+    if anyOpen or locked(parking) then return true end
+    if want then parking:Hide() else parking:Show() end
+    holderHidden = want
+    return false
+end
 function ns.SyncBagParking()
     local want = (ns.cfg.replace and ns.window) and true or false
     local pending = syncBagFrame(combinedBags(), want)
+    local anyOpen = openInParking(combinedBags())
     local total = math.max(tonumber(NUM_CONTAINER_FRAMES) or 0, 13)
     for i = 1, total do
         local name = bagFrameNames[i]
@@ -95,7 +114,9 @@ function ns.SyncBagParking()
             bagFrameNames[i] = name
         end
         if syncBagFrame(_G[name], want) then pending = true end
+        if openInParking(_G[name]) then anyOpen = true end
     end
+    if syncHolder(want, anyOpen) then pending = true end
     parkingPending = pending
     if pending and wake then wake() end
 end
@@ -287,6 +308,10 @@ frame:SetScript("OnEvent", function(_, event, arg, success)
         if event == "BAG_CONTAINER_UPDATE" or event == "BANK_TABS_CHANGED" then
             ns.WarmSecureSlots("bags"); ns.WarmSecureSlots("bank")
         end
+    elseif event == "QUEST_TURNED_IN" then
+        ns.Dirty()
+        -- the game may list the quest as done a moment after this event
+        if C_Timer and C_Timer.After then C_Timer.After(1.5, function() ns.Dirty() end) end
     elseif event == "BAG_UPDATE_COOLDOWN" then
         ns.viewDirty = true
         if wake and ns.window and ns.window:IsShown() then wake() end

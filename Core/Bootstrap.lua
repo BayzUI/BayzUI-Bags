@@ -12,7 +12,7 @@ ns.defaults = {
 
     ahSell = true, ahUndercutMode = "copper", ahUndercutCopper = 1, ahUndercutPercent = 1,
     ahBuyPanel = true, ahPriceTab = true, ahGraphDays = 14, ahSellHideVendor = false, historyDays = 60, tooltipTrend = true,
-    itemLock = true, autoLockWishlist = true, ahProfitBadge = true,
+    itemLock = true, autoLockWishlist = true, ahProfitBadge = true, questDoneMark = true,
 }
 ns.ALL_CHARACTERS = "__ALL__"
 function ns.IsAllCharacters() return ns.selected == ns.ALL_CHARACTERS end

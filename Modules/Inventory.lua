@@ -131,6 +131,12 @@ local function tooltipFlags(e)
         tooltipCache[key], tooltipSize = flags, tooltipSize + 1
     end
 end
+-- On a full logout the client empties the bags, the gear and the money before PLAYER_LOGOUT (a reload keeps them).
+-- The backpack always has slots, so none at all means "not known" and the last record stays.
+local function bagsGone()
+    local char = ns.db and ns.db.characters[ns.player]
+    return char ~= nil and type(char.bags) == "table" and API.Slots(0) == 0
+end
 function ns.ScanStorage(storage)
     if storage == "bank" and not ns.state.bank then return end
     local bagIDs = API.Bags(storage)
@@ -138,6 +144,8 @@ function ns.ScanStorage(storage)
         local total = 0
         for _, bag in ipairs(bagIDs) do total = total + API.Slots(bag) end
         if total == 0 then ns.Dirty(); return end
+    elseif bagsGone() then
+        ns.Dirty(); return
     end
     local snapshot = { items = {}, free = {}, containers = {}, time = time(), layout = API.ModernBank() and "tabs" or "legacy" }
     local counts = {}
@@ -173,6 +181,10 @@ function ns.ScanStorage(storage)
                 tooltipFlags(item)
 
                 if item.startsQuest and not item.questActive then item.questStart = true end
+                if isBag or storage == "bank" then
+                    item.questDone = not item.questStart and not item.questActive and ns.QuestItemSpent
+                        and ns.QuestItemSpent(item.id, item.name) or nil
+                end
                 if isBag then
                     local isNew = ns.hasInitialScan and GetTime() >= (ns.baselineUntil or 0) and not ns.seen[item.id]
                     if isNew then ns.newItems[item.id] = true end
@@ -337,6 +349,7 @@ function ns.ScanEquipped()
             counts[itemID] = (counts[itemID] or 0) + 1
         end
     end
+    if next(equipped) == nil and bagsGone() then return nil end
     local char = ensurePlayerChar()
     if not char then return nil end
     updateCountsDiff(countsForEquipped(char.equipped), counts, false)
