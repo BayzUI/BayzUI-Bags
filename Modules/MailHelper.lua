@@ -92,7 +92,9 @@ local function hasAttachFlag(v)
     return v == true
 end
 
-function MailHelper.CollectablePlan()
+-- skip: how many item mails, counted from the oldest, the game would not hand over in this run
+function MailHelper.CollectablePlan(skip)
+    skip = skip or 0
     local plan = {
         totalMails = 0,
         codSkipped = 0,
@@ -133,7 +135,7 @@ function MailHelper.CollectablePlan()
                     end
                     if hasItem then
                         plan.itemMails = plan.itemMails + 1
-                        if not pendingItemAction then
+                        if not pendingItemAction and plan.itemMails > skip then
                             pendingItemAction = { index = i, kind = "item" }
                         end
                     end
@@ -291,6 +293,7 @@ local function printSummary(st, reason)
     if (gained > 0 or st.itemsTaken > 0) and st.codSkipped > 0 then
         ns.Print(ns.Text("mailCodSkipped"):format(st.codSkipped))
     end
+    if st.stuck > 0 then ns.Print(ns.Text("mailStuck"):format(st.stuck)) end
 end
 
 function MailHelper.IsRunning()
@@ -312,7 +315,8 @@ function MailHelper.StopOpenAll(reason)
     updateOpenAllButton()
 end
 
-local function stepOpenAll()
+local stepOpenAll
+stepOpenAll = function()
     if not running or not session then return end
     local st = session
     if not mailOpen() then
@@ -324,14 +328,15 @@ local function stepOpenAll()
         return
     end
 
-    local plan = MailHelper.CollectablePlan()
+    local plan = MailHelper.CollectablePlan(st.stuck)
     if plan.codSkipped > st.codSkipped then
         st.codSkipped = plan.codSkipped
     end
 
     local act = plan.nextAction
     if not act then
-        if plan.itemMails > 0 and freeBagSlots() <= 0 then
+        st.stuck = math_min(st.stuck, plan.itemMails) -- one that came late after all
+        if plan.itemMails > st.stuck and freeBagSlots() <= 0 then
             MailHelper.StopOpenAll("bagsFull")
         else
             MailHelper.StopOpenAll("done")
@@ -344,25 +349,35 @@ local function stepOpenAll()
     if sig == st.lastSig then
         st.stalls = st.stalls + 1
         if st.stalls >= MAX_STALLS then
-            MailHelper.StopOpenAll("stalled")
+            if act.kind ~= "item" then
+                MailHelper.StopOpenAll("stalled")
+                return
+            end
+            -- This one cannot be taken (a unique item already carried, for example): leave it and go on with the rest.
+            st.stuck = st.stuck + 1
+            st.itemsTaken = math_max(0, st.itemsTaken - st.sigTaken)
+            st.lastSig = nil
+            stepOpenAll()
             return
         end
     else
         st.lastSig = sig
         st.stalls = 0
+        st.sigTaken = 0
     end
 
     if act.kind == "money" then
         local takeMoney = rawget(_G, "TakeInboxMoney")
         if type(takeMoney) == "function" then
             local ok = pcall(takeMoney, act.index)
-            if ok then
+            if ok and st.stalls == 0 then                   -- asked again while the server is slow: the same money
                 st.moneyTaken = st.moneyTaken + (act.money or 0)
             end
         end
     else
-        if takeOneItem(act.index) then
+        if takeOneItem(act.index) and st.sigTaken == 0 then -- asked again: still the same mail
             st.itemsTaken = st.itemsTaken + 1
+            st.sigTaken = 1
         end
     end
 
@@ -409,6 +424,8 @@ function MailHelper.StartOpenAll()
         codSkipped = plan.codSkipped,
         stalls = 0,
         lastSig = nil,
+        sigTaken = 0,
+        stuck = 0,
     }
     updateOpenAllButton()
     stepOpenAll()

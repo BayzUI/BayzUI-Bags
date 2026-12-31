@@ -2,7 +2,6 @@ local _, ns = ...
 
 local L = {}; ns.Locks = L
 local ACCOUNT = "*"
-local autoLocked, manualUnlocked = {}, {}
 local wishlistSubscribed = false
 local function lists()
     if not ns.db then return nil end
@@ -18,6 +17,16 @@ local function list(key, create)
         t = {}; all[key] = t
     end
     return t
+end
+
+-- Kept for each character over a reload: auto = locked because it was wished for, off = the player unlocked it by hand.
+local function wishState(kind)
+    if not (ns.db and ns.player) then return {} end
+    if type(ns.db.wishLocks) ~= "table" then ns.db.wishLocks = {} end
+    local mine = ns.db.wishLocks[ns.player]
+    if type(mine) ~= "table" then mine = {}; ns.db.wishLocks[ns.player] = mine end
+    if type(mine[kind]) ~= "table" then mine[kind] = {} end
+    return mine[kind]
 end
 
 function ns.IsWishlisted(itemID, res)
@@ -65,11 +74,11 @@ function L.AutoLockWishlist(id, quiet)
     id = tonumber(id)
     if not id or id < 1 or id ~= math.floor(id) then return false end
     if not ns.cfg or not ns.cfg.itemLock or not ns.cfg.autoLockWishlist then return false end
-    if manualUnlocked[id] or L.IsLocked(id) then return false end
+    if wishState("off")[id] or L.IsLocked(id) then return false end
     local t = list(ns.player, true)
     if not t then return false end
     t[id] = true
-    autoLocked[id] = true
+    wishState("auto")[id] = true
     if not quiet and ns.Print then
         local name = (ns.API and ns.API.Info and ns.API.Info(id)) or ("#" .. id)
         ns.Print(string.format(ns.Text("lockWishlistOn"), name))
@@ -105,13 +114,14 @@ function L.OnWishlistChanged(a, b, c)
     if issecretvalue and issecretvalue(wished) then wished = nil end
     if id then
         if wished == false then
-            if autoLocked[id] then
+            local auto = wishState("auto")
+            if auto[id] then
                 local own = list(ns.player, false)
                 if own then own[id] = nil end
-                autoLocked[id] = nil
+                auto[id] = nil
             end
         else
-            manualUnlocked[id] = nil
+            wishState("off")[id] = nil
             if (wished == true or ns.IsWishlisted(id)) and L.ItemInBags(id) then
                 L.AutoLockWishlist(id, false)
             end
@@ -149,7 +159,8 @@ function L.SubscribeWishlist()
 end
 
 function L.ResetWishlistState()
-    autoLocked, manualUnlocked, wishlistSubscribed = {}, {}, false
+    if ns.db and ns.player and type(ns.db.wishLocks) == "table" then ns.db.wishLocks[ns.player] = nil end
+    wishlistSubscribed = false
 end
 
 function L.Toggle(id, accountWide)
@@ -161,12 +172,11 @@ function L.Toggle(id, accountWide)
     if not t[id] then
         local other = list(accountWide and ns.player or ACCOUNT, false)
         if other then other[id] = nil end
-        manualUnlocked[id] = true
-        autoLocked[id] = nil
+        wishState("off")[id] = true
     else
-        manualUnlocked[id] = nil
-        autoLocked[id] = nil
+        wishState("off")[id] = nil
     end
+    wishState("auto")[id] = nil
     local name = ns.API.Info(id) or ("#" .. id)
     local key = t[id] and (accountWide and "lockAccountOn" or "lockOn") or "lockOff"
     ns.Print(string.format(ns.Text(key), name))
@@ -176,9 +186,9 @@ function L.ClearAll()
     local all = lists()
     if not all then return end
     for _, key in ipairs({ ns.player, ACCOUNT }) do
-        for id in pairs(list(key, false) or {}) do manualUnlocked[id] = true end
+        for id in pairs(list(key, false) or {}) do wishState("off")[id] = true end
     end
-    autoLocked = {}
+    for id in pairs(wishState("auto")) do wishState("auto")[id] = nil end
     all[ns.player], all[ACCOUNT] = nil, nil
     ns.viewDirty = true
 end

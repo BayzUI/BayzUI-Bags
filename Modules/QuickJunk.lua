@@ -112,9 +112,9 @@ function QuickJunk.Scan(limit, maxQuality)
                                 classID = classID or tonumber(cid)
                             end
                         end
-                        if classID ~= 12 then
+                        -- no price or kind yet: the item is not loaded and may be worth keeping
+                        if sell and classID and classID ~= 12 then
                             local count = tonumber(info.stackCount) or 1
-                            local unitPrice = sell or 0
                             list[#list + 1] = {
                                 bag = bag,
                                 slot = slot,
@@ -123,7 +123,7 @@ function QuickJunk.Scan(limit, maxQuality)
                                 icon = info.iconFileID,
                                 quality = q,
                                 count = count,
-                                value = unitPrice * count,
+                                value = sell * count,
                             }
                         end
                     end

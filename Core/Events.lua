@@ -313,8 +313,8 @@ frame:SetScript("OnEvent", function(_, event, arg, success)
         -- the game may list the quest as done a moment after this event
         if C_Timer and C_Timer.After then C_Timer.After(1.5, function() ns.Dirty() end) end
     elseif event == "BAG_UPDATE_COOLDOWN" then
-        ns.viewDirty = true
-        if wake and ns.window and ns.window:IsShown() then wake() end
+        -- every spell sends this: only the clocks turn, the bags stay as they are drawn
+        if wake and ns.window and ns.window:IsShown() then ns.cooldownDirty = true; wake() end
     elseif event == "GET_ITEM_INFO_RECEIVED" or event == "ITEM_DATA_LOAD_RESULT" then
 
         if success ~= false then
@@ -385,7 +385,7 @@ end)
 local elapsed, scanElapsed, shareElapsed = 0, 0, 0
 local tickActive = false
 local function hasActiveWork()
-    if ns.dirty or ns.viewDirty or ns.holdPending or ns.priceScrollDirty or ns.moveQueue or parkingPending then
+    if ns.dirty or ns.viewDirty or ns.cooldownDirty or ns.holdPending or ns.priceScrollDirty or ns.moveQueue or parkingPending then
         return true
     end
     if ns.window and ns.window:IsShown() then return true end
@@ -434,7 +434,10 @@ local function onUpdate(_, dt)
             ns.viewDirty = true
         end
         if ns.viewDirty and not overFrameBudget(clock, frameStart) then
-            ns.viewDirty = false; ns.Refresh(true)
+            ns.viewDirty, ns.cooldownDirty = false, false; ns.Refresh(true)
+        elseif ns.cooldownDirty and not ns.viewDirty then
+            ns.cooldownDirty = false
+            if winShown then ns.RefreshCooldowns() end
         elseif ns.holdPending and not ns.HoldPlaces() then
             ns.holdPending = false; ns.Refresh()
         end

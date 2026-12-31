@@ -340,6 +340,14 @@ local function updateCooldown(b, source, empty)
         elseif cooldown.SetCooldown and (duration or 0) > 0 then cooldown:SetCooldown(start, duration) end
     elseif cooldown and cooldown.Clear then cooldown:Clear() end
 end
+function ns.RefreshCooldowns()
+    for _, visual in ipairs(items) do
+        local e, b = visual.entry, visual.secure
+        if b and e and visual:IsShown() then
+            updateCooldown(b, e.sources and e.sources[1] or e, e.empty or e.count == 0)
+        end
+    end
+end
 local function attachSecure(visual, e)
     local source = e and (e.sources and e.sources[1] or e)
     local b = source and source.bag and source.slot and API.UsableSnapshot() and secureSlot(source.bag, source.slot)

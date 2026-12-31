@@ -187,6 +187,26 @@ function Restock.PlanAtMerchant()
     return plan
 end
 
+-- The game does not say whether a purchase went through, so the bags are counted until everything arrived or it is late.
+local CHECK_EVERY, CHECK_TIMES = 0.5, 6
+local function report(orders, left)
+    local got, cost, short = 0, 0, 0
+    for _, o in ipairs(orders) do
+        local came = min(o.qty, max(0, bagCount(o.id) - o.before))
+        got, short = got + came, short + o.qty - came
+        cost = cost + floor(o.cost * came / o.qty + 0.5)
+    end
+    if short > 0 and left > 0 and C_Timer and C_Timer.After then
+        C_Timer.After(CHECK_EVERY, function() report(orders, left - 1) end)
+        return
+    end
+    if type(ns.Print) ~= "function" then return end
+    if got > 0 then
+        ns.Print(format(ns.Text("restockDone"), got, (ns.Money and ns.Money(cost)) or tostring(cost)))
+    end
+    if short > 0 then ns.Print(format(ns.Text("restockShort"), short)) end
+end
+
 function Restock.RunAtMerchant()
     if not isEnabled() then return 0, 0 end
     if InCombatLockdown and InCombatLockdown() then return 0, 0 end
@@ -197,6 +217,15 @@ function Restock.RunAtMerchant()
     if #plan.buys == 0 then return 0, 0 end
 
     local boughtItems, boughtCost = 0, 0
+    local orders, byID = {}, {}
+    for _, b in ipairs(plan.buys) do
+        local o = byID[b.id]
+        if not o then
+            o = { id = b.id, before = bagCount(b.id), qty = 0, cost = 0 }
+            byID[b.id], orders[#orders + 1] = o, o
+        end
+        o.qty, o.cost = o.qty + b.qty, o.cost + b.cost
+    end
     for _, b in ipairs(plan.buys) do
         local rem = b.qty
         while rem > 0 do
@@ -208,10 +237,7 @@ function Restock.RunAtMerchant()
         boughtCost = boughtCost + b.cost
     end
 
-    if boughtItems > 0 and type(ns.Print) == "function" then
-        local moneyStr = (ns.Money and ns.Money(boughtCost)) or tostring(boughtCost)
-        ns.Print(format(ns.Text("restockDone"), boughtItems, moneyStr))
-    end
+    report(orders, CHECK_TIMES)
     return boughtItems, boughtCost
 end
 
