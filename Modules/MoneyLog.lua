@@ -3,6 +3,7 @@ local _, ns = ...
 local MoneyLog = {}; ns.MoneyLog = MoneyLog
 
 local WAIT, KEEP, NAMES = .6, 4, 3
+local MAIL_KEEP = 10
 local BULK_WAIT = 6.5
 local WHISPER_MAX = 250
 local notes = {}
@@ -181,12 +182,27 @@ function MoneyLog.Mute(kind, seconds)
 end
 MoneyLog.gainMuted = nil
 
-local function describe(sign)
+-- 우편을 연달아 받으면 돈이 나뉘어 들어온다. 아직 들어오지 않은 우편의 메모는 다음 돈을 위해 남긴다.
+local function notYetPaid(sign, amount)
+    local t, left, late, paid = now(), amount, {}, false
+    for _, n in ipairs(notes) do
+        if n.sign == sign and n.amount and t - n.time <= n.keep then
+            if n.amount <= left then left, paid = left - n.amount, true
+            else late[n] = true end
+        end
+    end
+    return paid and late or {}
+end
+
+local function describe(sign, amount)
+    local late = notYetPaid(sign, amount)
     local t, keep, groups, order = now(), {}, {}, {}
     local any, quiet = false, true
     for _, n in ipairs(notes) do
         if t - n.time > n.keep then
 
+        elseif late[n] then
+            keep[#keep + 1] = n
         elseif n.sign == sign or n.sign == 0 then
             any = true
             if not n.quiet then quiet = false end
@@ -259,11 +275,11 @@ local function flush()
     local gain, cost = pending.gain, pending.cost
     pending.gain, pending.cost = 0, 0
     if gain > 0 then
-        local what, quiet, group = describe(1)
+        local what, quiet, group = describe(1, gain)
         if not quiet then reportMoney(1, gain, what, group) end
     end
     if cost > 0 then
-        local what, quiet, group = describe(-1)
+        local what, quiet, group = describe(-1, cost)
         if not quiet then reportMoney(-1, cost, what, group) end
     end
 end
@@ -332,14 +348,15 @@ local function mailSender(index)
     local _, _, sender, _, gold, cod = call(GetInboxHeaderInfo, index)
     return type(sender) == "string" and sender or nil, tonumber(gold) or 0, tonumber(cod) or 0
 end
-hook("TakeInboxMoney", function(index)
-    local sender = mailSender(index)
-    MoneyLog.Note(1, ns.Text("moneyMail"), sender)
-end)
+local function mailMoney(sender, gold)
+    local n = MoneyLog.Note(1, ns.Text("moneyMail"), sender, nil, nil, MAIL_KEEP)
+    if gold > 0 then n.amount = gold end
+end
+hook("TakeInboxMoney", function(index) mailMoney(mailSender(index)) end)
 local function mailItem(index)
     local sender, gold, cod = mailSender(index)
     if cod > 0 then MoneyLog.Note(-1, ns.Text("moneyCOD"), sender) end
-    if gold > 0 then MoneyLog.Note(1, ns.Text("moneyMail"), sender) end
+    if gold > 0 then mailMoney(sender, gold) end
 end
 hook("TakeInboxItem", mailItem)
 hook("AutoLootMailItem", mailItem)
